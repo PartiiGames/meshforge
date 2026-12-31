@@ -189,15 +189,16 @@ Reply (abridged):
 ### Session files (`.mfs`)
 
 `--session crate.mfs` creates the file if it is missing and updates it after
-every successful batch, atomically (a temp file renamed over it). A failed
-batch leaves it untouched, and a missing session is only created once
+every successful batch that changes something, atomically (a temp file renamed over it). A failed
+batch leaves it untouched, and so does one that only looks (`query`, `list_checkpoints`,
+exports), unless it sets a limit. A missing session is only created once
 something was logged: a mistyped `--session typo.mfs` with a failing or
 read-only command creates no file (stderr says so). A GLB round trip triangulates (glTF stores triangles),
 so the session is meshforge's own format: a JSON log of every state-changing
 command (file imports embedded), replayed through the command API on load.
 The kernel is deterministic, so replay restores the exact state: quads,
 object names, face and vertex ids, selections and the undo/redo history.
-`undo` works across calls. `query` and `export_glb` are not logged; a call that logs nothing leaves the file alone. To
+`undo` works across calls. `query` and `export_glb` are not logged. To
 check a whole build in one call, `{"op":"query","objects":"*","include":["volume","closed"]}`
 returns a row per object (see "query" in `docs/command-api.md`).
 

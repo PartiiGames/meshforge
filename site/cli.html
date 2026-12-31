@@ -238,15 +238,16 @@ meshforge apply --in part.stl -o part.glb         # STL in (welded), glTF out</c
 <pre><code>{"ok":true,"applied":2,"objects":[{"name":"crate","tris":12,"shells":1,"bbox":[[-0.5,-0.5,-0.5],[0.5,0.5,0.5]]}],"glb_path":"out/crate.glb","glb_bytes":1716,"triangles":12,"vertices":24,"bbox":{"min":[-0.5,-0.5,-0.5],"max":[0.5,0.5,0.5],"center":[0,0,0],"size":[1,1,1]}}</code></pre>
 <h3 id="session-files-mfs">Session files (<code>.mfs</code>)</h3>
 <p><code>--session crate.mfs</code> creates the file if it is missing and updates it after
-every successful batch, atomically (a temp file renamed over it). A failed
-batch leaves it untouched, and a missing session is only created once
+every successful batch that changes something, atomically (a temp file renamed over it). A failed
+batch leaves it untouched, and so does one that only looks (<code>query</code>, <code>list_checkpoints</code>,
+exports), unless it sets a limit. A missing session is only created once
 something was logged: a mistyped <code>--session typo.mfs</code> with a failing or
 read-only command creates no file (stderr says so). A GLB round trip triangulates (glTF stores triangles),
 so the session is meshforge's own format: a JSON log of every state-changing
 command (file imports embedded), replayed through the command API on load.
 The kernel is deterministic, so replay restores the exact state: quads,
 object names, face and vertex ids, selections and the undo/redo history.
-<code>undo</code> works across calls. <code>query</code> and <code>export_glb</code> are not logged; a call that logs nothing leaves the file alone. To
+<code>undo</code> works across calls. <code>query</code> and <code>export_glb</code> are not logged. To
 check a whole build in one call, <code>{"op":"query","objects":"*","include":["volume","closed"]}</code>
 returns a row per object (see "query" in <code>docs/command-api.md</code>).</p>
 <p><strong>Calls at the same time.</strong> Calls that will change a file take turns, from

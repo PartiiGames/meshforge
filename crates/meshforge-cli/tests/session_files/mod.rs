@@ -516,6 +516,79 @@ pub fn open_all(version: &str, cases: Vec<(String, Value)>) -> String {
     on_each(version, cases, |d, file, was| check(d, file, &was))
 }
 
+/// Files that this version has looked at, several times and in several ways,
+/// before it changes them: nothing of them may differ from those it changes
+/// at once. (A look used to write the file, with what was missing in it.)
+/// `log_060` as in [`open_all_again`].
+pub fn change_all_after_looks(
+    version: &str,
+    cases: Vec<(String, Value)>,
+    old: fn(&Value, usize) -> Value,
+) -> String {
+    let looks = [
+        json!([{"op": "query"}]),
+        json!([{"op": "query", "objects": "*", "include": ["volume", "closed", "tags"]}, {"op": "list_checkpoints"}]),
+        json!([{"op": "export_glb"}]),
+        json!([{"op": "query"}]),
+    ];
+    // (No faces: one of the files is near its face limit.)
+    let change = json!([{"op": "create_skeleton", "name": "added now", "joints": [{"name": "j", "head": [0, 0, 0]}]}]);
+    on_each(version, cases, |d, file, _| {
+        let raw = |f: &str| std::fs::read(d.join(f)).unwrap();
+        let apply =
+            |f: &str, c: &Value| run_with(d, &["apply", "-", "--session", f], &c.to_string());
+        let was = raw(file);
+        std::fs::write(d.join("direct.mfs"), &was).unwrap();
+        for look in &looks {
+            // (Nothing in it to export is no reason to write it either.)
+            if apply(file, look).is_err() && look[0]["op"] != "export_glb" {
+                return Err(format!("cannot look: {look}"));
+            }
+            if raw(file) != was {
+                return Err(format!("changed by {look}"));
+            }
+        }
+        apply(file, &change)?;
+        apply("direct.mfs", &change)?;
+        if raw(file) != raw("direct.mfs") {
+            return Err("another file than without the looks".into());
+        }
+        let v = |b: &[u8]| -> Value { serde_json::from_slice(b).unwrap() };
+        let (before, now) = (v(&was), v(&raw(file)));
+        let n = before["log"].as_array().unwrap().len();
+        let got = json!([
+            now["version"],
+            now["log_060"],
+            now["log_070"],
+            now["log"].as_array().unwrap().len()
+        ]);
+        let want = json!([2, old(&before["log_060"], n), n, n + 1]);
+        if got != want {
+            return Err(format!(
+                "format, log_060, log_070, commands {got}, not {want}"
+            ));
+        }
+        if raw(&format!("{file}.v1.bak")) != was || raw("direct.mfs.v1.bak") != was {
+            return Err("the copy is not the file".into());
+        }
+        // And the model that it opens to.
+        let info = |f: &str| {
+            run(d, &["info", f]).map(|v| {
+                (
+                    v["totals"].clone(),
+                    v["object_details"].clone(),
+                    v["skeletons"].clone(),
+                )
+            })
+        };
+        let (a, b) = (info(file)?, info("direct.mfs")?);
+        if a != b || a.0.is_null() {
+            return Err("another model than without the looks".into());
+        }
+        Ok(())
+    })
+}
+
 /// The same after this version has added a command to each file, taken it
 /// back and saved: the old commands keep replaying by the old rules. (For
 /// 0.6.0 it is taken back after the file was opened anew; the larger files of

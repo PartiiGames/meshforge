@@ -9,7 +9,9 @@
 mod session_files;
 
 use serde_json::{json, Value};
-use session_files::{data, expected, open_all, open_all_again, run, tmpdir, Glb};
+use session_files::{
+    change_all_after_looks, data, expected, open_all, open_all_again, run, tmpdir, Glb,
+};
 
 /// Files in the corpus: a lost one must not go unseen.
 const CASES: usize = 52;
@@ -25,6 +27,12 @@ fn sessions_of_060_open_and_are_what_they_were() {
 #[test]
 fn sessions_of_060_open_again_after_this_version_saved_them() {
     let bad = open_all_again("0.6.0", expected("0.6.0", CASES), |_, n| json!(n));
+    assert!(bad.is_empty(), "{bad}");
+}
+
+#[test]
+fn a_look_before_a_change_makes_no_difference() {
+    let bad = change_all_after_looks("0.6.0", expected("0.6.0", CASES), |_, n| json!(n));
     assert!(bad.is_empty(), "{bad}");
 }
 

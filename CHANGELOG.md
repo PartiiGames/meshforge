@@ -33,8 +33,10 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Changed
 
-- An `apply --session` that logs nothing (only `query`, exports) no longer
-  writes the session file again.
+- An `apply --session` that logs nothing (only `query`, `list_checkpoints`,
+  exports) and sets no limit leaves the session file as it is, to the byte. It
+  used to write it again, with the version of the program, `log_060` and the
+  old defaults of a few commands filled in; the first change does that now.
 
 ## [0.8.0] - 2026-12-31
 

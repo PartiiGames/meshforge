@@ -7,7 +7,8 @@ mod session_files;
 
 use serde_json::{json, Value};
 use session_files::{
-    ask, compare, data, expected, holds, open_all, open_all_again, run, run_with, tmpdir, THREADS,
+    ask, change_all_after_looks, compare, data, expected, holds, open_all, open_all_again, run,
+    run_with, tmpdir, THREADS,
 };
 use std::path::Path;
 
@@ -34,6 +35,13 @@ fn sessions_of_070_open_again_after_this_version_saved_them() {
         assert!(log_060.is_u64(), "0.7.0 always wrote it");
         log_060.clone()
     });
+    assert!(bad.is_empty(), "{bad}");
+}
+
+#[test]
+fn a_look_before_a_change_makes_no_difference() {
+    let cases = expected("0.7.1", CASES_071);
+    let bad = change_all_after_looks("0.7.1", cases, |log_060, _| log_060.clone());
     assert!(bad.is_empty(), "{bad}");
 }
 
