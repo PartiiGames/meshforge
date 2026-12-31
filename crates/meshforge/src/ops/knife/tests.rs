@@ -1405,7 +1405,7 @@ fn every_kind_of_cut_by_itself() {
                                 let hex = data.iter().map(|x| format!("{x:02x}"));
                                 *what = format!("{only:?}:{} {what}", hex.collect::<String>());
                             }
-                            if x.let_pass != [0; 4] {
+                            if x.let_pass != [0; 5] {
                                 let hex = data.iter().map(|x| format!("{x:02x}"));
                                 passed.push((x.let_pass, hex.collect::<String>()));
                             }
@@ -1450,11 +1450,12 @@ bad.len()
                 let excused = sum.let_pass.iter().sum::<usize>() - told;
                 let much = excused * 1000 > sum.cuts - sum.coarse[0];
                 out += &format!(
-                    "LET PASS {only:?}: cuts with an end only one of the two has where two stretches of the drawing meet {}, a stretch there and back {}, one partly hidden {}, the same as the cut from one of two places as near {}; {excused} count, of {}{}\n",
+                    "LET PASS {only:?}: cuts with an end only one of the two has where two stretches of the drawing meet {}, a stretch there and back {}, one partly hidden {}, the same as the cut from one of two places as near {}, an end at an edge of the mesh shorter than the snapping distance {}; {excused} count, of {}{}\n",
                     sum.let_pass[0],
                     sum.let_pass[1],
                     sum.let_pass[2],
                     sum.let_pass[3],
+                    sum.let_pass[4],
                     sum.cuts,
                     ["", ": TOO MANY"][usize::from(much)]
                 );
@@ -1541,7 +1542,7 @@ bad.len()
                 }
                 if only == check::Kind::Surface {
                     out += &format!(
-                        "SHORT {only:?}: {} of {} ends not reached, left out as there and back\n",
+                        "SHORT {only:?}: {} of {} ends not reached, as they are drawn to and straight back from\n",
                         sum.short_of,
                         2 * sum.joined
                     );
@@ -1560,7 +1561,7 @@ bad.len()
                         out += &format!("REVERSED {off:.1} snapping distances: {what} Surface:{hex}\n");
                     }
                 }
-                for (hex, why) in bad.iter().take(25) {
+                for (hex, why) in bad.iter().take(200) {
                     let end = why.char_indices().rev().nth(200).map_or(0, |x| x.0);
                     out += &format!("BAD {only:?}:{hex}\n    {}\n", &why[end..]);
                 }
@@ -2826,6 +2827,24 @@ fn the_check_knows_where_a_line_may_end() {
         assert_eq!(check::may_end(2.0, thr), [false; 2]);
         assert_eq!(check::may_end(-2.0, thr), [false; 2]);
     }
+}
+
+/// A line drawn to a point and straight back need not get there; one that
+/// leaves it another way, or goes there once more, has to.
+#[test]
+fn the_check_knows_where_a_line_turns_back() {
+    let (p, thr) = ([0.0; 3], 0.01);
+    let x = |x: f64, y: f64| [x, y, 0.0];
+    let back = |at: &[[f64; 3]], closed| check::turns_back(at, closed, p, thr);
+    // Closed: from one end of it, and from the middle of its way back.
+    assert!(back(&[p, x(1.0, 0.0), x(1.0, 1.0), x(0.5, 0.0)], true));
+    assert!(back(&[x(1.0, 0.0), p, p, x(2.0, 0.009)], false));
+    // Another way by twice the snapping distance.
+    assert!(!back(&[x(1.0, 0.0), p, x(1.0, 0.02)], false));
+    // Straight on, only there, and there and back and there.
+    assert!(!back(&[x(-1.0, 0.0), p, x(1.0, 0.0)], false));
+    assert!(!back(&[p, x(1.0, 0.0)], false));
+    assert!(!back(&[p, x(1.0, 0.0), p, x(1.0, 0.0)], false));
 }
 
 /// A closed line over the surface that encloses nothing is refused, and the

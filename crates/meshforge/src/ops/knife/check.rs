@@ -252,7 +252,7 @@ pub struct Seen {
     /// beyond the margin: a hidden piece of it was left out.
     pub shared: [usize; 4],
     /// Lines over the surface that do not get to where their first or last
-    /// point is, as the cut says that a stretch there and back is left out.
+    /// point is, as they are drawn to there and straight back: see [`turns_back`].
     pub short_of: usize,
     /// Of such cuts, faces that have the line on them where it was cut, asked
     /// the same of that; parts on both sides of it, asked the same of what
@@ -276,9 +276,11 @@ pub struct Seen {
     /// come together and the other line is there, too; with a stretch only one
     /// has, where it is there and back and the other says that it left one out,
     /// and where it is partly hidden; and which differ as a drawn point has two
-    /// places as near, but are the same as the cut from one of them.
-    pub let_pass: [usize; 4],
-    /// The last of these, each.
+    /// places as near, but are the same as the cut from one of them; and with
+    /// an end only one has, at an edge shorter than the snapping distance that
+    /// the mesh had, both ends of it as near to the other line.
+    pub let_pass: [usize; 5],
+    /// The fourth of these, each.
     pub toss: Vec<String>,
     /// Cuts far from the origin for the mesh's size (see [`coarse`]), as the
     /// reply says, and how many of them came out another way numbered
@@ -752,7 +754,7 @@ pub fn run_only(
                 &r,
                 &cut,
                 kind == 0,
-                far,
+                [far, thr],
                 sight,
                 [&meet, &stops],
                 what,
@@ -797,7 +799,7 @@ pub fn run_only(
                             &r,
                             &cut,
                             true,
-                            far,
+                            [far, thr],
                             None,
                             [&meet, &stops],
                             what,
@@ -868,7 +870,7 @@ pub fn run_only(
         } else {
             let folded: Vec<usize> = (0..reversed.len()).filter(|&f| reversed[f]).collect();
             let what = format!("{what} (reversed triangles in {folded:?})");
-            joined(&before, &m, &r, &pts, thr, &mut seen, &what);
+            joined(&before, &m, &r, (&pts, shut), thr, &mut seen, &what);
             seen.joined += 1;
             if flat {
                 // Over a flat rectangle the way from point to point is
@@ -1561,6 +1563,54 @@ fn loose_piece(m: &Mesh, along: &[EdgeId], v: VertId) -> (f64, P3) {
     (long, first.unwrap_or(place(v)))
 }
 
+/// The piece of the line that leads to its end `x`, if that is one edge, one
+/// `before` had, and shorter than `thr`.
+fn short_edge(before: &Mesh, m: &Mesh, along: &[EdgeId], x: P3, thr: f64) -> Option<[P3; 2]> {
+    let ways = ways_at(m, along);
+    let e = along.iter().find(|e| {
+        let two = [0, 1].map(|k| m.from_vertex(e.halfedge(k)));
+        (0..2).any(|k| {
+            let at = m.position(two[k]).map(|x| x as f64);
+            at == x && ways[two[k].index()] == 1 && ways[two[1 - k].index()] != 2
+        })
+    })?;
+    let [a, b] = places(m, &[*e])[0];
+    if from_edge(a, [b; 2]) >= thr {
+        return None;
+    }
+    let had: Vec<EdgeId> = before.edges().collect();
+    let had = places(before, &had).contains(&[a, b]) || places(before, &had).contains(&[b, a]);
+    had.then_some([a, b])
+}
+
+/// Whether the line drawn over `at` (its points' places on the surface, in
+/// order) goes to `p`, one of them, and from there straight back, and nothing
+/// else of it does: the stretches that end there lie two by two over each
+/// other, from there to the nearer end of the two.
+pub fn turns_back(at: &[P3], closed: bool, p: P3, thr: f64) -> bool {
+    let is = |x: P3, y: P3| from_edge(x, [y; 2]) <= thr;
+    // (Points on top of each other are one.)
+    let mut own: Vec<P3> = Vec::new();
+    for &x in at {
+        if own.last().is_none_or(|&y| !is(x, y)) {
+            own.push(x);
+        }
+    }
+    let n = own.len();
+    let steps = (0..n).map(|i| [own[i], own[(i + 1) % n]]);
+    let steps = steps.take(if closed { n } else { n.saturating_sub(1) });
+    let from: Vec<P3> = steps
+        .flat_map(|[a, b]| [(a, b), (b, a)])
+        .filter(|&(a, b)| is(a, p) && !is(b, p))
+        .map(|x| x.1)
+        .collect();
+    let over = |a: P3, b: P3| from_edge(a, [p, b]) <= thr || from_edge(b, [p, a]) <= thr;
+    let all = || from.iter().enumerate();
+    !from.is_empty()
+        && from.len() % 2 == 0
+        && all().all(|(i, &a)| all().all(|(k, &b)| i == k || over(a, b)))
+}
+
 /// How many edges of the line each vertex has.
 fn ways_at(m: &Mesh, along: &[EdgeId]) -> Vec<usize> {
     let mut n = vec![0; m.vertex_slots()];
@@ -1932,7 +1982,7 @@ fn again(
     r: &KnifeResult,
     cut: &dyn Fn(&mut Mesh) -> Result<KnifeResult, KnifeError>,
     either: bool,
-    far: f64,
+    [far, thr]: [f64; 2],
     sight: Option<Sight>,
     [meet, stops]: [&dyn Fn(P3) -> bool; 2],
     what: &str,
@@ -1972,7 +2022,7 @@ fn again(
         })
     };
     let (ends, forks) = (met(|n| n == 1), met(|n| n > 2));
-    let mut passed = [false; 3];
+    let mut passed = [false; 5];
     // What is let pass of the line: it may stop beside that, too.
     let mut only: Vec<[P3; 2]> = Vec::new();
     // The faces with that in them, where it is of the rule of halves.
@@ -2055,6 +2105,15 @@ fn again(
             let mut near = ends[b].iter().chain(&forks[b]);
             let near = near.any(|&y| from_edge(x, [y; 2]) <= far);
             if near || stops(x) || only.iter().any(|&e| from_edge(x, e) <= far) {
+                continue;
+            }
+            // (Nor at an edge the mesh had, shorter than the snapping distance,
+            // that one line takes in and the other, as near, does not.)
+            if short_edge(before, [after, &m][a], &[r, &s][a].cut_edges, x, thr).is_some_and(|e| {
+                let near = |p: &P3| lines[b].iter().any(|&o| from_edge(*p, o) <= thr);
+                e.iter().all(near)
+            }) {
+                passed[4] = true;
                 continue;
             }
             let there = lines[b].iter().any(|&e| from_edge(x, e) <= 0.5 * far);
@@ -2221,13 +2280,13 @@ fn again(
 /// A line over the surface hangs together and gets to the faces its first and
 /// last point are on.
 ///
-/// If it goes there and back the same way that stretch is left out, and the
-/// cut says so: see [`Seen::short_of`].
+/// If it is drawn to such a point and straight back that stretch is left out,
+/// and the cut says so: see [`turns_back`].
 fn joined(
     before: &Mesh,
     after: &Mesh,
     r: &KnifeResult,
-    pts: &[Point3],
+    (pts, closed): (&[Point3], bool),
     thr: f64,
     seen: &mut Seen,
     what: &str,
@@ -2263,11 +2322,22 @@ fn joined(
             let q = after.position(VertId::new(v as u32)).map(|x| x as f64);
             (tris.iter()).any(|t| own.contains(&t.0) && away(q, t.1) <= 5.72 * thr)
         });
-        seen.short_of += usize::from(!there && r.doubled > 0);
+        if there {
+            continue;
+        }
+        // (By what is drawn alone; and the cut has to say so, too.)
+        let at: Vec<P3> = pts.iter().map(|&p| nearest_to(before, p)[0]).collect();
+        let on = nearest_to(before, p.map(|x| x as f32))[0];
+        let back = turns_back(&at, closed, on, thr);
         assert!(
-            there || r.doubled > 0,
+            back,
             "{what}: the line does not get to {own:?}, where {p:?} is"
         );
+        assert!(
+            r.doubled > 0,
+            "{what}: what is drawn to {p:?} and back is left out unsaid"
+        );
+        seen.short_of += 1;
     }
 }
 
