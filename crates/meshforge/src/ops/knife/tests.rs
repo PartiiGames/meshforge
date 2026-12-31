@@ -1999,6 +1999,10 @@ fn find_faults(only: check::Kind) -> Vec<String> {
                     check::run_only(&data, Some(only), &mut |x, m, r| {
                         clean.push((m.clone(), name(x, false), r.clone(), x.thr))
                     });
+                    // (Where every cut is refused there is none to spoil.)
+                    if clean.is_empty() {
+                        return check::Seen::default();
+                    }
                     cells::SPOIL.set(Some((first == 0, k)));
                     // (A cut that panics is the one not reached.)
                     at = clean.first().map(|x| x.1.clone());
