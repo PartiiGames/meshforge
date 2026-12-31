@@ -348,27 +348,23 @@ pub fn knife_surface(
     if mesh.num_faces() == 0 {
         return Err(KnifeError::NoFaces);
     }
-    let (cuts, either) = surface::cuts(mesh, points, opts.closed, thr)?;
+    let (cuts, either, long) = surface::cuts(mesh, points, opts.closed, thr)?;
     let work = &mut Work::new();
     let plan = cells::Plan::new(mesh, cuts, thr, opts.ends, over(opts.closed), work)?;
-    // A closed line that encloses less than its length times what a cut may
-    // be off by cuts nothing out: there and back, or all at one place. (So a
-    // slot three times as wide as that is cut from twice its width on.)
-    let least = MARGIN * thr;
-    // The smaller side of the line, and how long the line is.
-    let sides = |m: &Mesh, odd: &[EdgeId], res: &mut KnifeResult| {
+    // A closed line that encloses less than what a cut may be off by times the
+    // length of its way cuts nothing out: there and back, or all at one place.
+    // (So a slot three times as wide as that is cut from twice its width on.)
+    let least = MARGIN * thr * long;
+    // The area of the smaller side of the line.
+    let sides = |m: &Mesh, odd: &[EdgeId], res: &mut KnifeResult| -> f64 {
         res.inside = surface::smaller_side(m, odd);
-        let long = (odd.iter())
-            .map(|e| [0, 1].map(|k| pos64(m, m.he[2 * e.index() + k].from)))
-            .map(|[a, b]| vlen(vsub(b, a)));
-        let area = res.inside.iter().map(|&f| m.face_area(f) as f64);
-        let found: (f64, f64) = (area.sum(), long.sum());
+        let area = res.inside.iter().map(|&f| m.face_area(f) as f64).sum();
         #[cfg(test)]
-        check::AREA.set([found.0, least * found.1]);
-        found
+        check::AREA.set([area, least]);
+        area
     };
-    let (area, long) = plan.encloses();
-    let mut res = if !opts.closed || area >= least * long && area > 0.0 {
+    let area = plan.encloses();
+    let mut res = if !opts.closed || area >= least && area > 0.0 {
         let (mut res, odd) = plan.cut(mesh);
         if opts.closed {
             sides(mesh, &odd, &mut res);
@@ -379,9 +375,9 @@ pub fn knife_surface(
         // where both sides are known.
         let mut copy = mesh.clone();
         let (mut res, odd) = plan.cut(&mut copy);
-        let (area, long) = sides(&copy, &odd, &mut res);
+        let area = sides(&copy, &odd, &mut res);
         // (No smaller side: round a handle, with the same place on both.)
-        if odd.is_empty() || !res.inside.is_empty() && area < least * long {
+        if odd.is_empty() || !res.inside.is_empty() && area < least {
             return Err(KnifeError::NothingInside);
         }
         *mesh = copy;
@@ -552,7 +548,7 @@ pub fn predict_knife_surface_faces(
     if mesh.num_faces() == 0 {
         return None;
     }
-    let (cuts, _) = surface::cuts(mesh, points, opts.closed, thr).ok()?;
+    let (cuts, ..) = surface::cuts(mesh, points, opts.closed, thr).ok()?;
     cells::count_faces(mesh, cuts, thr, opts.ends, over(opts.closed)).ok()
 }
 

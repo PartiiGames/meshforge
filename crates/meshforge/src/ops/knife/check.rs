@@ -711,6 +711,12 @@ pub fn run_only(
                     drawn.line.iter().filter(here).count() > 1
                 }
             };
+            let two = (!shut).then(|| [pts[0], pts[n - 1]]);
+            let exits = std::cell::OnceCell::new();
+            let stops = |x: P3| {
+                let own = || Exits::new(&before, &drawn, two, kind == 0);
+                exits.get_or_init(own).has(x, thr)
+            };
             let what = &what[..];
             let why = again(
                 &before,
@@ -720,7 +726,7 @@ pub fn run_only(
                 kind == 0,
                 far,
                 sight,
-                &meet,
+                [&meet, &stops],
                 what,
                 &mut seen,
             );
@@ -746,7 +752,7 @@ pub fn run_only(
                     _ => Vec::new(),
                 };
                 let ways = (places.iter()).fold(1usize, |n, x| n.saturating_mul(x.len()));
-                let same = (2..=16).contains(&ways)
+                let same = (2..=64).contains(&ways)
                     && (0..ways).any(|mut k| {
                         let line = places.iter().map(|x| {
                             let p = x[k % x.len()];
@@ -757,7 +763,18 @@ pub fn run_only(
                         let cut = |m: &mut Mesh| knife_surface(m, &line, &over);
                         let mut own = Seen::default();
                         let own = &mut own;
-                        again(&before, &m, &r, &cut, true, far, None, &meet, what, own) == Ok(0)
+                        again(
+                            &before,
+                            &m,
+                            &r,
+                            &cut,
+                            true,
+                            far,
+                            None,
+                            [&meet, &stops],
+                            what,
+                            own,
+                        ) == Ok(0)
                     });
                 if same {
                     seen.let_pass[3] += 1;
@@ -1354,6 +1371,23 @@ fn ends_at(m: &Mesh, drawn: &Drawn, ends: &[P2], thr: f64) -> Vec<bool> {
     out
 }
 
+/// What [`Exits`] says of a line along x over a unit square, `by` thresholds
+/// past where it leaves the square, and past its own first point.
+#[cfg(test)]
+pub fn may_end(by: f64, thr: f64) -> [bool; 2] {
+    let pos = [
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [1.0, 1.0, 0.0],
+        [0.0, 1.0, 0.0],
+    ];
+    let m = Mesh::from_polygons(&pos, &[vec![0, 1, 2, 3]]).unwrap();
+    let pts = [[0.25, 0.5, 1.0], [2.0, 0.5, 1.0]];
+    let drawn = Drawn::new([0.0, 0.0, -1.0], &pts, false, None);
+    let own = Exits::new(&m, &drawn, Some(pts), false);
+    [1.0 - by * thr, 0.25 + by * thr].map(|x| own.has([x, 0.5, 0.0], thr))
+}
+
 /// A closed line right through a mesh stops at an open border and nowhere
 /// else; one that cuts what is in sight does so not amid faces all in sight
 /// either (`plain`), and an open one only in or beside a face where it was
@@ -1379,7 +1413,9 @@ fn ends_nowhere(
     let mut free = vec![true; after.vertex_slots()];
     for e in after.edges() {
         if [0, 1].iter().any(|&k| after.face(e.halfedge(k)).is_none()) {
-            [0, 1].map(|k| free[after.from_vertex(e.halfedge(k)).index()] = false);
+            for k in [0, 1] {
+                free[after.from_vertex(e.halfedge(k)).index()] = false;
+            }
         }
     }
     for v in loose_ends(after, along) {
@@ -1677,6 +1713,66 @@ fn renumbered(m: &Mesh, play: f64, turns: &mut [usize; 2]) -> Option<Mesh> {
     Some(out)
 }
 
+/// Where an open line may end, by what was drawn and the mesh before the cut
+/// alone: where it leaves the mesh over an open border, and at its own first
+/// and last point.
+pub struct Exits {
+    /// In space: where a stretch of the line crosses an open border, or, over
+    /// the surface, its ends.
+    ends: Vec<P3>,
+    /// The ends of one drawn along a direction, as the viewer sees them.
+    seen: Option<([P3; 2], Vec<P2>)>,
+}
+
+impl Exits {
+    fn new(m: &Mesh, drawn: &Drawn, ends: Option<[Point3; 2]>, surface: bool) -> Exits {
+        let mut out = Exits {
+            ends: Vec::new(),
+            seen: None,
+        };
+        let Some(ends) = ends else { return out };
+        if surface {
+            out.ends = ends.iter().flat_map(|&p| nearest_to(m, p)).collect();
+            return out;
+        }
+        let at = ends.map(|p| drawn.at(p.map(|x| x as f64)));
+        out.seen = Some(([drawn.u, drawn.v], at.to_vec()));
+        // (From the same place as the ends.)
+        let o = drawn.at([0.0; 3]);
+        for p in out.seen.iter_mut().flat_map(|x| &mut x.1) {
+            *p = [p[0] - o[0], p[1] - o[1]];
+        }
+        let open = |e: &EdgeId| [0, 1].iter().any(|&k| m.face(e.halfedge(k)).is_none());
+        let rim: Vec<EdgeId> = m.edges().filter(open).collect();
+        for e in places(m, &rim) {
+            let [a, b] = e.map(|p| drawn.at(p));
+            for &[c, d] in &drawn.line {
+                let (u, v) = ([b[0] - a[0], b[1] - a[1]], [d[0] - c[0], d[1] - c[1]]);
+                let by = u[0] * v[1] - u[1] * v[0];
+                let w = [c[0] - a[0], c[1] - a[1]];
+                let t = (w[0] * v[1] - w[1] * v[0]) / by;
+                let s = (w[0] * u[1] - w[1] * u[0]) / by;
+                // (At a corner of the border rounding may put it past the end.)
+                if [t, s].iter().all(|x| (-1e-9..=1.0 + 1e-9).contains(x)) {
+                    let p = std::array::from_fn(|k| e[0][k] + t * (e[1][k] - e[0][k]));
+                    out.ends.push(p);
+                }
+            }
+        }
+        out
+    }
+
+    /// Whether `x` is at one of those places, up to the snapping distance.
+    fn has(&self, x: P3, thr: f64) -> bool {
+        let near = |p: P3| from_edge(x, [p; 2]) <= thr;
+        self.ends.iter().any(|&p| near(p))
+            || self.seen.as_ref().is_some_and(|([u, v], at)| {
+                let q = [dot(x, *u), dot(x, *v)];
+                at.iter().any(|p| (p[0] - q[0]).hypot(p[1] - q[1]) <= thr)
+            })
+    }
+}
+
 /// Where what of `line` hangs together with its place nearest to `x` leaves the
 /// ball round `x` of twice `far`: two lines leave it at the same places, up to
 /// `far`, if one goes no farther than the other.
@@ -1756,7 +1852,7 @@ fn again(
     either: bool,
     far: f64,
     sight: Option<&dyn Fn(P3) -> Option<bool>>,
-    meet: &dyn Fn(P3) -> bool,
+    [meet, stops]: [&dyn Fn(P3) -> bool; 2],
     what: &str,
     seen: &mut Seen,
 ) -> Result<usize, String> {
@@ -1854,11 +1950,12 @@ fn again(
         // stretches of what was drawn come together, as at every drawn point:
         // they may be one piece for a while in one, with its end there, and
         // two in the other. Then the other line is there, too, and both leave
-        // the place the same ways.)
+        // the place the same ways. And a line may always end where the drawn
+        // one leaves the mesh or ends itself.)
         for &x in &ends[a] {
             let mut near = ends[b].iter().chain(&forks[b]);
             let near = near.any(|&y| from_edge(x, [y; 2]) <= far);
-            if near || only.iter().any(|&e| from_edge(x, e) <= far) {
+            if near || stops(x) || only.iter().any(|&e| from_edge(x, e) <= far) {
                 continue;
             }
             let there = lines[b].iter().any(|&e| from_edge(x, e) <= 0.5 * far);

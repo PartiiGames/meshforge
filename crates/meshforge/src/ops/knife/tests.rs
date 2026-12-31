@@ -1632,7 +1632,9 @@ fn spoil(
     if kind == "extra" {
         let mut on = vec![false; m.vertex_slots()];
         for e in &r.cut_edges {
-            [0, 1].map(|k| on[m.from_vertex(e.halfedge(k)).index()] = true);
+            for k in [0, 1] {
+                on[m.from_vertex(e.halfedge(k)).index()] = true;
+            }
         }
         let ends = |e: EdgeId| [0, 1].map(|k| on[m.from_vertex(e.halfedge(k)).index()]);
         let some: Vec<EdgeId> = (m.edges())
@@ -2744,6 +2746,18 @@ fn outlines_that_cross_themselves() {
         all.push(m);
     }
     cut_at_random(&all, 600);
+}
+
+/// A line may end where it leaves the mesh and at its own ends, and nowhere
+/// a snapping distance farther on.
+#[test]
+fn the_check_knows_where_a_line_may_end() {
+    for thr in [1e-6, 1e-3] {
+        assert_eq!(check::may_end(0.0, thr), [true; 2]);
+        assert_eq!(check::may_end(0.9, thr), [true; 2]);
+        assert_eq!(check::may_end(2.0, thr), [false; 2]);
+        assert_eq!(check::may_end(-2.0, thr), [false; 2]);
+    }
 }
 
 /// A closed line over the surface that encloses nothing is refused, and the

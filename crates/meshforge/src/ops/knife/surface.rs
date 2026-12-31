@@ -63,8 +63,9 @@ impl Walker<'_> {
         }
     }
 
-    /// The vertex, side or inside of a triangle at `p`.
-    fn locate(&self, f: u32, tri: u32, p: V, key: u32) -> Spot {
+    /// The vertex, side or inside of a triangle at `p`, and `p` itself as a
+    /// point inside.
+    fn locate(&self, f: u32, tri: u32, p: V, key: u32) -> [Spot; 2] {
         let fan = &self.fans[&f];
         let k = tri as usize;
         let c = fan.tris[k].map(|c| fan.corner(self.mesh, c));
@@ -84,26 +85,32 @@ impl Walker<'_> {
                 }
             }
         }
-        let at = best.1.unwrap_or_else(|| {
+        let own = {
             let (a, b, q) = (vsub(c[1], c[0]), vsub(c[2], c[0]), vsub(p, c[0]));
             let n = vcross(a, b);
             let part = |x: V| ((vdot(x, n) / vdot(n, n) * N as f64).round() as i64).clamp(1, N - 2);
             let x = part(vcross(q, b));
             let y = part(vcross(a, q)).min(N - 1 - x);
             At::In { key, x, y }
-        });
-        self.spot(f, tri, at)
+        };
+        [best.1.unwrap_or(own), own].map(|at| self.spot(f, tri, at))
     }
 
-    /// `s`, the place of `p`, as the vertex it is within the threshold of, or
+    /// `s`, the place of `p`, as the vertex `p` is within the threshold of, or
     /// else the edge: the triangle `p` was found in may have only a diagonal
     /// there, one along the outline or by a corner of it, and a line that ends
-    /// on that is loose.
-    fn outermost(&mut self, s: Spot, p: V, work: &mut Work) -> Result<Spot, KnifeError> {
+    /// on that is loose. (What is near `own`, `p` itself, counts: what is near
+    /// `s` hangs on which diagonal took it.)
+    fn outermost(
+        &mut self,
+        [s, own]: [Spot; 2],
+        p: V,
+        work: &mut Work,
+    ) -> Result<Spot, KnifeError> {
         if matches!(s, Spot::Vert(_)) {
             return Ok(s);
         }
-        let names = self.names(s, work)?;
+        let names = self.names(own, work)?;
         let at = |s: Spot| match s {
             Spot::Vert(v) => Some((0, pos64(self.mesh, v))),
             Spot::Edge { e, t } => {
@@ -113,10 +120,8 @@ impl Walker<'_> {
             }
             _ => None,
         };
-        // (An edge it was found on is as good as another.)
-        let least = usize::from(!matches!(s, Spot::Edge { .. }));
         let all = names.spots.iter().filter_map(|x| {
-            let (kind, q) = at(x.0).filter(|x| x.0 <= least)?;
+            let (kind, q) = at(x.0)?;
             Some((kind, vlen(vsub(q, p)), q, x.0)).filter(|x| x.1 <= self.thr)
         });
         let best = all.reduce(|x, y| {
@@ -389,8 +394,19 @@ impl Walker<'_> {
             if out.len() >= MAX_KNIFE_PIECES {
                 return Err(KnifeError::TooComplex);
             }
+            // (Of two faces back to back that have both points only the first
+            // is meant, also where the other gets there in fewer steps.)
+            let second = |f: u32| {
+                let n = self.facing(f);
+                let mut all = here.tris.iter().map(|x| x.0 .0).filter(|&g| g != f);
+                all.any(|g| {
+                    let m = self.facing(g);
+                    vdot(m, n) < -0.999 && before(m, n, 1e-6) == Some(true) && has(&goal, g)
+                })
+            };
             let last = (here.tris.iter())
                 .filter_map(|x| Some((x, goals.get(&(x.0 .0, x.0 .1))?)))
+                .filter(|x| !second(x.0 .0 .0))
                 .reduce(|x, y| {
                     let [a, b] = [y, x].map(|x| (x.0 .0 .0, x.0 .0 .1));
                     match self.first(a, b) {
@@ -612,14 +628,13 @@ fn nearest(
         .closest_point_f64(p, f32::INFINITY)
         .ok_or(KnifeError::NoFaces)?;
     let q = p.map(|x| x as f64);
-    let mut all: Vec<(f64, V, V, u32)> = Vec::new();
+    let mut all: Vec<(f64, V, [V; 3], u32)> = Vec::new();
     // (That is rounded to f32, by less than the threshold.)
     let near = (hit.dist2 as f64).sqrt() * (1.0 + 1e-6) + thr;
     bvh.for_each_within(p, near as f32, |t, c| {
-        let [a, b, c] = c.map(|x| x.map(|x| x as f64));
-        let on = closest_on_tri_f64(q, a, b, c).0;
-        let n = unit(vcross(vsub(b, a), vsub(c, a)));
-        all.push((vlen(vsub(on, q)), on, n, t));
+        let c = c.map(|x| x.map(|x| x as f64));
+        let on = closest_on_tri_f64(q, c[0], c[1], c[2]).0;
+        all.push((vlen(vsub(on, q)), on, c, t));
     });
     work.step(4 * all.len())?;
     let least = (all.iter())
@@ -627,15 +642,18 @@ fn nearest(
         .map_or((0.0, [0.0; 3]), |x| (x.0, x.1));
     let size = (q.iter().chain(&hit.point.map(|x| x as f64))).fold(0.0f64, |m, x| m.max(x.abs()));
     // (Front and back at one place are as near but for the rounding of their
-    // corners; elsewhere a surface may be as near by chance alone.)
-    let step = f32::EPSILON as f64 * size;
-    all.retain(|x| {
-        let more = x.0 - least.0;
-        more <= 64.0 * f64::EPSILON * size || more <= step && vlen(vsub(x.1, least.1)) <= step
+    // corners: the nearest place is on both, up to that. Their own nearest
+    // ones are farther apart the farther off `p` is. Elsewhere a surface may
+    // be as near by chance alone.)
+    let step = 2.0 * f32::EPSILON as f64 * size;
+    all.retain(|&(d, _, [a, b, c], _)| {
+        let on = closest_on_tri_f64(least.1, a, b, c).0;
+        d - least.0 <= 64.0 * f64::EPSILON * size || vlen(vsub(on, least.1)) <= step
     });
+    let normal = |[a, b, c]: [V; 3]| unit(vcross(vsub(b, a), vsub(c, a)));
     all.sort_unstable_by_key(|x| x.3);
     let best = all.into_iter().reduce(|x, y| {
-        let first = before(y.1, x.1, thr).or(before(y.2, x.2, 1e-6));
+        let first = before(y.1, x.1, thr).or(before(normal(y.2), normal(x.2), 1e-6));
         match first.or_else(|| before(facing(y.3), facing(x.3), 1e-6)) {
             Some(true) => y,
             _ => x,
@@ -644,14 +662,16 @@ fn nearest(
     best.map(|x| (x.3 as usize, x.1)).ok_or(KnifeError::NoFaces)
 }
 
-/// The bits of the line through `points`, by face, and how many of its steps
-/// could go either way round (see [`Walker::walk`]).
+/// The bits of the line through `points`, by face, how many of its steps
+/// could go either way round (see [`Walker::walk`]), and how long the way is
+/// in all: that hangs on no diagonal, unlike what is left of it once it is
+/// joined and cut.
 pub(super) fn cuts(
     mesh: &Mesh,
     points: &[Point3],
     closed: bool,
     thr: f64,
-) -> Result<(Vec<Cut>, usize), KnifeError> {
+) -> Result<(Vec<Cut>, usize, f64), KnifeError> {
     let tris = mesh.triangulate();
     let ids: Vec<[u32; 3]> = tris
         .iter()
@@ -698,6 +718,7 @@ pub(super) fn cuts(
             either += usize::from(way.ok_or(KnifeError::OffSurface(p.0))?);
         }
     }
+    let long = walker.length(&bits).0;
     let ends = |(f, x): &(u32, Bit)| [(*f, x.tri, x.a), (*f, x.tri, x.b)];
     let back = |x: &(u32, Bit)| {
         let [a, b] = ends(x);
@@ -718,7 +739,7 @@ pub(super) fn cuts(
             Cut { fan, bits, tips }
         })
         .collect();
-    Ok((cuts, either))
+    Ok((cuts, either, long))
 }
 
 /// The bits with those along the longest side of a triangle no wider than the
@@ -750,6 +771,18 @@ fn by_corners(mesh: &Mesh, fan: &Fan, bits: Vec<Bit>, thr: f64) -> Vec<Bit> {
             over[w as usize].get_or_insert(k);
         }
     }
+    lead_over(mesh, fan, bits, &over, &thin)
+}
+
+/// The bits along a wire that a triangle is `over` led along that one's other
+/// two sides, and those across a `thin` one, too.
+pub(super) fn lead_over(
+    mesh: &Mesh,
+    fan: &Fan,
+    bits: Vec<Bit>,
+    over: &[Option<usize>],
+    thin: &[bool],
+) -> Vec<Bit> {
     if !thin.contains(&true) {
         return bits;
     }

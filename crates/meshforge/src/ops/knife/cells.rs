@@ -83,8 +83,8 @@ pub(super) fn count_faces(
 
 impl Parts {
     /// See [`Plan::encloses`]: the smaller of the two sides of the line in this
-    /// face, and how long the line is in it.
-    fn encloses(&self) -> (f64, f64) {
+    /// face.
+    fn encloses(&self) -> f64 {
         let net = &self.net;
         let part = |d: u32| {
             let mut c = net.cell[d as usize];
@@ -93,7 +93,6 @@ impl Parts {
             }
             c
         };
-        let mut long = 0.0;
         // Which parts are beside each other, and whether the line is between.
         let mut two: Vec<(u32, u32, bool)> = Vec::new();
         let mut round: FxHashMap<u32, u32> = FxHashMap::default();
@@ -101,9 +100,6 @@ impl Parts {
             let twin = net.twin[d as usize];
             let odd = net.line[d as usize] && net.run[d as usize].odd;
             round.insert(part(d), d);
-            if odd && (twin == NONE || d < twin) {
-                long += net.long(d);
-            }
             if twin != NONE {
                 two.push((part(d), part(twin), odd));
             }
@@ -130,7 +126,7 @@ impl Parts {
             }
             area = [0, 1].map(|k| area[k] + own[k]);
         }
-        (area[0].min(area[1]), long)
+        area[0].min(area[1])
     }
 }
 
@@ -280,10 +276,15 @@ impl Plan {
             let whole = shut || sides;
             assert!(!whole || odd.is_empty(), "the line stops at {odd:?}");
         }
-        let (mut doubled, mut spurs) = (0, false);
-        if let Stop::Sides(sides) = stop {
-            if sides.hidden.is_none() {
-                (doubled, spurs) = drop_spurs(&mut nets, past, mesh, &splits, &sides.goes_on, thr);
+        let (goes_on, hidden) = match stop {
+            Stop::Sides(sides) => (&sides.goes_on[..], sides.hidden),
+            _ => (&[][..], None),
+        };
+        let (doubled, spurs) = drop_spurs(&mut nets, past, mesh, &splits, goes_on, thr);
+        // (Once it is joined and what hangs loose is gone.)
+        if let Some(hidden) = hidden {
+            for (net, _, line) in &mut nets {
+                keep_seen(net, line, hidden);
             }
         }
         #[cfg(test)]
@@ -313,7 +314,7 @@ impl Plan {
             }
             faces.push((c.fan, parts));
         }
-        if spurs || matches!(stop, Stop::Sides(s) if s.hidden.is_some()) {
+        if spurs || hidden.is_some() {
             leave_out(&mut splits, &mut faces, mesh.v_he.len() as u32);
         }
         Ok(Plan {
@@ -324,13 +325,11 @@ impl Plan {
         })
     }
 
-    /// The least a closed line can enclose, whichever side of it is inside,
-    /// and the most it can be long. What it cuts out of the faces it runs
+    /// The least a closed line can enclose, whichever side of it is inside. What it cuts out of the faces it runs
     /// through is looked at, each by itself: an enclosed face it runs round
     /// counts for nothing.
-    pub(super) fn encloses(&self) -> (f64, f64) {
-        let all = self.faces.iter().map(|x| x.1.encloses());
-        all.fold((0.0, 0.0), |s, x| (s.0 + x.0, s.1 + x.1))
+    pub(super) fn encloses(&self) -> f64 {
+        self.faces.iter().map(|x| x.1.encloses()).sum()
     }
 
     pub(super) fn cut(self, mesh: &mut Mesh) -> (KnifeResult, Vec<EdgeId>) {
@@ -420,14 +419,18 @@ fn drop_links(
         from += net.nodes.len() as u32;
     }
     let mut free = vec![false; odd.len()];
+    let mut edge = vec![false; odd.len()];
     if matches!(stop, Stop::Border) {
+        place
+            .iter()
+            .for_each(|(&v, &k)| edge[k as usize] = v < past);
         let border = border(mesh, splits);
         for (&v, &k) in place.iter().filter(|x| *x.0 < past) {
             free[k as usize] = rim(mesh, &border, v);
             odd[k as usize] &= !free[k as usize];
         }
     }
-    let (keep, unsure) = pair_up(odd, &links, &long, &free);
+    let (keep, unsure) = pair_up(odd, &links, &long, &free, &edge);
     for ([f, i], _) in own.iter().zip(keep).filter(|x| x.1) {
         let run = &mut nets[*f].2[*i].1;
         run.odd = !run.odd;
@@ -440,13 +443,16 @@ fn drop_links(
 }
 
 /// Which of the links join the `odd` nodes in pairs, and one left over with
-/// the nearest `free` one. And how often others could have done that too, a
-/// `long` one among them: links in a ring, or a second free node.
+/// the nearest `free` one: or else, as an end of the line, with one on an
+/// `edge`, where the triangle it was met in may not have that. And how often
+/// others could have done that too, a `long` one among them: links in a ring,
+/// or a second free node.
 fn pair_up(
     mut odd: Vec<bool>,
     links: &[[u32; 2]],
     long: &[bool],
     free: &[bool],
+    edge: &[bool],
 ) -> (Vec<bool>, usize) {
     let mut at: Vec<Vec<(u32, usize)>> = vec![Vec::new(); odd.len()];
     for (k, e) in links.iter().enumerate() {
@@ -481,14 +487,17 @@ fn pair_up(
         let left = tree.iter().filter(|x| odd[x.0 as usize]).count() % 2 == 1;
         let ends = tree.iter().filter(|x| free[x.0 as usize]).count();
         unsure += usize::from((ring || left && ends > 1) && all().any(|x| long[x.1]));
+        // (One that is on an edge itself stays there.)
+        let near = |of: &[bool]| tree.iter().position(|x| of[x.0 as usize]);
+        let own = (tree.iter()).position(|x| odd[x.0 as usize] && edge[x.0 as usize]);
+        let end = near(free).or(own).or_else(|| near(edge));
         for &(x, up, link) in tree[1..].iter().rev() {
             if odd[x as usize] {
                 keep[link] = true;
                 odd[up as usize] ^= true;
             }
         }
-        // One is left over: on to the nearest place on an open border.
-        let end = tree.iter().position(|x| free[x.0 as usize]);
+        // One is left over: on to there.
         if let Some(mut k) = end.filter(|_| odd[root as usize]) {
             while k > 0 {
                 let (_, up, link) = tree[k];
@@ -500,8 +509,8 @@ fn pair_up(
     (keep, unsure)
 }
 
-/// Leaves out what a closed line takes there and back and hangs on the rest by
-/// one end, over all faces ([`Net::trim`] knows one face alone): however short,
+/// Leaves out what the line takes there and back and hangs on the rest by
+/// one end, piece by piece, over all faces ([`Net::trim`] knows one face alone): however short,
 /// it would be a needless edge. Returns how many are longer than the snapping
 /// distance, and whether there were any.
 fn drop_spurs(
@@ -701,8 +710,7 @@ fn keep_seen(net: &Net, line: &mut Vec<Edge<Run>>, hidden: &Hidden) {
 /// nets, and of the mesh, that has the inside of it on one side alone. What
 /// the line cuts the faces into has one side each, asked of the outline, so
 /// it has no gaps or ends, whatever was near what, and `inside` is the same
-/// sides. An edge it takes there and back stays in as such. If only what is
-/// in sight is to be cut, the pieces that are not go after that, whole.
+/// sides. An edge it takes there and back stays in as such.
 ///
 /// Returns per net which cells are inside, and how many places with room for
 /// it are on both sides: the line should part them and does not.
@@ -812,11 +820,6 @@ fn by_sides(
             (Ok(k), None) => line[k].1.odd = true,
             (Err(k), Some(other)) if own != other => line.insert(k, (ends, Run::ODD)),
             _ => {}
-        }
-    }
-    if let Some(hidden) = sides.hidden {
-        for (net, _, line) in nets.iter_mut() {
-            keep_seen(net, line, hidden);
         }
     }
     (inside, unsure)
