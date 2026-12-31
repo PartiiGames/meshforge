@@ -15,15 +15,17 @@
 //! * Deterministic: plain `f32` arithmetic and `libm`, no threads.
 
 mod cabin;
+mod extra;
 mod layout;
 mod paint;
 mod parts;
 mod shell;
+mod styles;
 mod tub;
 mod wheel;
 
 use super::ShapeError;
-use layout::{Lay, Sliders, ATLAS};
+use layout::{Build, Lay, Sliders, ATLAS};
 use shell::{add, smooth, Shell, Uv, P2, P3};
 
 pub use shell::Mat as VehicleMat;
@@ -34,22 +36,54 @@ pub enum VehicleStyle {
     /// A saloon car (default).
     #[default]
     Car,
+    /// Four doors and an open bed.
+    Pickup,
+    /// A delivery van.
+    Van,
+    /// A city bus.
+    Bus,
+    /// A box truck.
+    Truck,
+    /// A low sports car.
+    Sports,
+    /// A farm tractor.
+    Tractor,
 }
 
 impl VehicleStyle {
     /// Every style.
-    pub const ALL: [VehicleStyle; 1] = [VehicleStyle::Car];
+    pub const ALL: [VehicleStyle; 7] = [
+        VehicleStyle::Car,
+        VehicleStyle::Pickup,
+        VehicleStyle::Van,
+        VehicleStyle::Bus,
+        VehicleStyle::Truck,
+        VehicleStyle::Sports,
+        VehicleStyle::Tractor,
+    ];
 
     /// Its name in commands.
     pub fn name(self) -> &'static str {
         match self {
             VehicleStyle::Car => "car",
+            VehicleStyle::Pickup => "pickup",
+            VehicleStyle::Van => "van",
+            VehicleStyle::Bus => "bus",
+            VehicleStyle::Truck => "truck",
+            VehicleStyle::Sports => "sports",
+            VehicleStyle::Tractor => "tractor",
         }
     }
 
     fn numbers(self) -> layout::Style {
         match self {
-            VehicleStyle::Car => layout::car(),
+            VehicleStyle::Car => styles::car(),
+            VehicleStyle::Pickup => styles::pickup(),
+            VehicleStyle::Van => styles::van(),
+            VehicleStyle::Bus => styles::bus(),
+            VehicleStyle::Truck => styles::truck(),
+            VehicleStyle::Sports => styles::sports(),
+            VehicleStyle::Tractor => styles::tractor(),
         }
     }
 
@@ -197,9 +231,19 @@ pub fn vehicle(p: &VehicleParams) -> Result<Vec<VehicleObject>, ShapeError> {
     let l = lay(p);
     let k = length / l.s.length;
     let mut b = Shell::default();
-    let t = tub::tub(&mut b, &l);
-    let c = cabin::cabin(&mut b, &l);
-    parts::parts(&mut b, &l, &t, &c);
+    if l.s.arches > 0 {
+        let t = tub::tub(&mut b, &l);
+        let c = cabin::cabin(&mut b, &l);
+        parts::parts(&mut b, &l, &t, &c);
+    }
+    match l.s.build {
+        Build::Car => {}
+        Build::Van => extra::van(&mut b, &l),
+        Build::Pickup => extra::pickup(&mut b, &l),
+        Build::Bus => extra::bus(&mut b, &l),
+        Build::Truck => extra::truck(&mut b, &l),
+        Build::Tractor => extra::tractor(&mut b, &l),
+    }
     if p.roof_rack {
         parts::rack(&mut b, &l);
     }
@@ -216,14 +260,23 @@ pub fn vehicle(p: &VehicleParams) -> Result<Vec<VehicleObject>, ShapeError> {
         put([q[0], q[1] + l.lift, q[2]])
     })];
     out[0].pivot = p.center;
-    let mut w = Shell::default();
     let detail = if p.far {
         wheel::Detail::Far
     } else {
         wheel::Detail::Near
     };
-    wheel::wheel(&mut w, &l, l.r, p.seed, detail);
-    let x = l.s.half - 0.5 * l.s.wheel_w - 0.012;
+    let spec = |i: usize| wheel::Spec {
+        r: l.radius(i),
+        w: l.s.wheel_w * [1.0, l.s.rear_wheel[1]][i],
+        rim: l.s.rim,
+        twin: l.s.twin && i == 1,
+    };
+    let turned = |i: usize| {
+        let mut w = Shell::default();
+        wheel::wheel(&mut w, spec(i), p.seed, detail);
+        w
+    };
+    let mut w = turned(0);
     let names = [
         "wheel_front_left",
         "wheel_front_right",
@@ -231,13 +284,17 @@ pub fn vehicle(p: &VehicleParams) -> Result<Vec<VehicleObject>, ShapeError> {
         "wheel_rear_right",
     ];
     for (i, name) in names.into_iter().enumerate() {
-        let right = i % 2 == 1;
+        let (right, axle) = (i % 2 == 1, i / 2);
+        if i == 2 && spec(1) != spec(0) {
+            w = turned(1);
+        }
+        let x = l.s.outer[axle] - 0.5 * l.wheel_wide(axle) - 0.012;
         let mut one = w.clone();
         if right {
             one.map_since(0, |p| [-p[0], p[1], p[2]]);
             one.flip_since(0);
         }
-        let c = [if right { -x } else { x }, l.hub_y, l.s.axle[i / 2]];
+        let c = [if right { -x } else { x }, l.radius(axle), l.s.axle[axle]];
         let mut o = surface(name, &one, &l, |_| 1.0, |q| put(add(q, c, 1.0)));
         o.pivot = put(c);
         out.push(o);
@@ -311,6 +368,7 @@ fn surface(
                         Uv::Rear => l.rear_px(p),
                         Uv::Given => f.px[i],
                         Uv::Flat(r, s) => {
+                            let s = s * l.s.grain;
                             let a = n.map(f32::abs);
                             let x = p[0];
                             let q = if a[1] >= a[0] && a[1] >= a[2] {

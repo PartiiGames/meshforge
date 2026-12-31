@@ -2,7 +2,7 @@
 //! white, so the material's colour is the car's colour; the rest is neutral
 //! too and takes its colours from the vertices.
 
-use super::layout::{at, Lay, Rect, ATLAS};
+use super::layout::{at, Build, Lay, Rear, Rect, ATLAS};
 use super::shell::{lerp, smooth, P2};
 
 /// Half the boot lid's width.
@@ -100,42 +100,39 @@ pub(super) fn atlas(l: &Lay) -> Vec<[u8; 4]> {
     side(&mut c, l);
     top(&mut c, l);
     // Nose and tail: dark below, the bumper's joint, the boot lid.
-    let k = (at::FRONT[2] - 8.0) / 1.05;
-    for (r, z) in [(at::FRONT, l.nose()), (at::REAR, -l.nose())] {
-        let line = l.sill(z) + 0.052;
+    let k = l.end_scale();
+    let ends = [(at::FRONT, l.nose()), (at::REAR, -l.nose())];
+    for ((r, z), dark) in ends.into_iter().zip(l.s.dark) {
+        let line = l.sill(z) + dark;
         c.shade(r, 0.975, |p| (l.front_px([0.0, line, 0.0])[1] - at::FRONT[1]) - (p[1] - r[1]));
     }
-    // A dark insert around the exhausts; its ends slope down to the foot.
-    let px = |x: f32, y: f32| l.rear_px([x, y, 0.0]);
-    let foot = l.sill(-l.nose()) + 0.02;
-    let (o, p, q) = (px(0.0, 0.0)[0], px(0.58, foot + 0.150), px(0.74, foot));
-    c.shade(at::REAR, 0.975, |g| {
-        // Below its top and inside its sloping end.
-        let d = [q[0] - p[0], q[1] - p[1]];
-        let n = (d[0] * d[0] + d[1] * d[1]).sqrt();
-        let end = ((g[0] - p[0]) * d[1] - (g[1] - p[1]) * d[0]) / n;
-        (p[1] - g[1]).max(end).max(o - 4.0 - g[0])
-    });
-    // A slim dark strip across the bumper, with a reflector near each end.
-    let y = lerp(l.sill(-l.nose()), l.shoulder.at(-l.nose()), 0.38);
-    let (m, h) = (px(0.0, y), [0.75 * k, 0.019 * k]);
-    c.shade(at::REAR, 0.96, |g| rounded(g, m, h, 0.015 * k));
-    // The boot lid, down to the bumper's ledge.
-    let w = LID;
-    let y = lerp(l.sill(-l.nose()), l.shoulder.at(-l.nose()), 0.595);
-    let mut lid = vec![px(w, 0.95), px(w, y + 0.05)];
-    lid.extend(corner([w, y + 0.05], [w, y], [w - 0.05, y]).map(|p| px(p[0], p[1])));
-    lid.push(px(0.0, y));
-    c.seam(at::REAR, &lid, false, 0.005 * k);
+    match l.s.rear {
+        Rear::Lid => boot(&mut c, l),
+        Rear::Gate | Rear::Doors => {
+            // A flap over the whole width; two doors meet in the middle.
+            let px = |x: f32, y: f32| l.rear_px([x, y, 0.0]);
+            let (low, w) = (l.sill(-l.nose()) + l.s.dark[1] + 0.03, 0.74);
+            let mut line = vec![px(w, 2.0)];
+            line.extend(corner([w, low + 0.06], [w, low], [w - 0.06, low]).map(|p| px(p[0], p[1])));
+            line.push(px(0.0, low));
+            if l.s.rear == Rear::Doors {
+                line.push(px(0.0, 2.0));
+            }
+            c.seam(at::REAR, &line, false, 0.005 * k);
+        }
+        Rear::Plain => {}
+    }
     // The intake below the grille: only the far version shows it, up close a
     // real one covers it.
     let y = lerp(l.sill(l.nose()), l.shoulder.at(l.nose()), 0.26);
     let m = l.front_px([0.0, y, 0.0]);
     let h = [0.62 * k, 0.026 * k];
     c.shade(at::FRONT, 0.90, |g| rounded(g, m, h, 0.01 * k));
-    // The bonnet ends at the grille: its line meets the headlights.
-    let [a, e] = super::tub::bonnet_corner(l);
-    c.seam(at::FRONT, &[l.front_px(a), l.front_px(e)], false, 0.005 * k);
+    if bonnet(l) {
+        // It ends at the grille: its line meets the headlights.
+        let [a, e] = super::tub::bonnet_corner(l);
+        c.seam(at::FRONT, &[l.front_px(a), l.front_px(e)], false, 0.005 * k);
+    }
     // Headlight: a dark bowl, three lenses, a bright line under them.
     let r = at::HEAD;
     c.paint(r, |p| {
@@ -230,6 +227,38 @@ pub(super) fn atlas(l: &Lay) -> Vec<[u8; 4]> {
         .collect()
 }
 
+/// Whether a bonnet opens in front of the windscreen.
+fn bonnet(l: &Lay) -> bool {
+    matches!(l.s.build, Build::Car | Build::Pickup | Build::Van)
+}
+
+/// The boot lid, the exhausts' insert and the bumper's dark strip.
+fn boot(c: &mut Canvas, l: &Lay) {
+    let k = l.end_scale();
+    // A dark insert around the exhausts; its ends slope down to the foot.
+    let px = |x: f32, y: f32| l.rear_px([x, y, 0.0]);
+    let foot = l.sill(-l.nose()) + 0.02;
+    let (o, p, q) = (px(0.0, 0.0)[0], px(0.58, foot + 0.150), px(0.74, foot));
+    c.shade(at::REAR, 0.975, |g| {
+        // Below its top and inside its sloping end.
+        let d = [q[0] - p[0], q[1] - p[1]];
+        let n = (d[0] * d[0] + d[1] * d[1]).sqrt();
+        let end = ((g[0] - p[0]) * d[1] - (g[1] - p[1]) * d[0]) / n;
+        (p[1] - g[1]).max(end).max(o - 4.0 - g[0])
+    });
+    // A slim dark strip across the bumper, with a reflector near each end.
+    let y = lerp(l.sill(-l.nose()), l.shoulder.at(-l.nose()), 0.38);
+    let (m, h) = (px(0.0, y), [0.75 * k, 0.019 * k]);
+    c.shade(at::REAR, 0.96, |g| rounded(g, m, h, 0.015 * k));
+    // The boot lid, down to the bumper's ledge.
+    let w = LID;
+    let y = lerp(l.sill(-l.nose()), l.shoulder.at(-l.nose()), 0.595);
+    let mut lid = vec![px(w, 0.95), px(w, y + 0.05)];
+    lid.extend(corner([w, y + 0.05], [w, y], [w - 0.05, y]).map(|p| px(p[0], p[1])));
+    lid.push(px(0.0, y));
+    c.seam(at::REAR, &lid, false, 0.005 * k);
+}
+
 fn side(c: &mut Canvas, l: &Lay) {
     let r = at::SIDE;
     let px = |z: f32, y: f32| l.side_px(z, y);
@@ -246,7 +275,7 @@ fn side(c: &mut Canvas, l: &Lay) {
         let (a, e) = (w[0], w[1]);
         let last = i + 2 == s.doors.len();
         let bend = 0.075;
-        let mut p: Vec<P2> = vec![[a - 0.02, top(a)], [a, 0.62]];
+        let mut p: Vec<P2> = vec![[a - 0.02, top(a)], [a, s.door_y]];
         p.extend(corner([a, low + bend], [a, low], [a - bend, low]));
         // The last door's rear edge follows the arch.
         let rear = s.axle[1] + l.arch_r + 0.075;
@@ -261,26 +290,44 @@ fn side(c: &mut Canvas, l: &Lay) {
             }
         } else {
             p.extend(corner([e + bend, low], [e, low], [e, low + bend]));
-            p.push([e, 0.62]);
+            p.push([e, s.door_y]);
         }
         p.push([e - 0.02, top(e)]);
         let q: Vec<P2> = p.iter().map(|p| px(p[0], p[1])).collect();
         c.seam(r, &q, false, 0.75);
     }
+    for &[z0, z1, y0, y1] in &s.hatches {
+        let (p, q) = (px(z1, y1), px(z0, y0));
+        let m = [0.5 * (p[0] + q[0]), 0.5 * (p[1] + q[1])];
+        let h = [0.5 * (q[0] - p[0]), 0.5 * (q[1] - p[1])];
+        c.shade(r, 0.84, |g| rounded(g, m, h, 5.0).abs() - 0.75);
+    }
     // Bumper joints and the fuel flap.
     let f = s.axle[0] + l.arch_r;
     let b = s.axle[1] - l.arch_r;
-    let q = [px(f + 0.01, 0.52), px(f + 0.16, 0.56), px(f + 0.24, 0.62)];
-    c.seam(r, &bend(&q), false, 0.7);
-    let q = [px(b - 0.01, 0.52), px(b - 0.18, 0.56), px(b - 0.30, 0.66)];
-    c.seam(r, &bend(&q), false, 0.7);
-    let (m, k) = (px(b + 0.10, 0.775), l.scale());
-    let flap = |p| rounded(p, m, [0.075 * k, 0.062 * k], 0.02 * k).abs() - 0.7;
-    c.shade(r, 0.84, flap);
+    if s.build == Build::Car {
+        // As high as the doors' edges are.
+        let d = s.door_y - 0.62;
+        let q = [px(f + 0.01, 0.52 + d), px(f + 0.16, 0.56 + d), px(f + 0.24, 0.62 + d)];
+        c.seam(r, &bend(&q), false, 0.7);
+        let q = [px(b - 0.01, 0.52 + d), px(b - 0.18, 0.56 + d), px(b - 0.30, 0.66 + d)];
+        c.seam(r, &bend(&q), false, 0.7);
+        let (m, k) = (px(b + 0.10, 0.775 + d), l.scale());
+        let flap = |p| rounded(p, m, [0.075 * k, 0.062 * k], 0.02 * k).abs() - 0.7;
+        c.shade(r, 0.84, flap);
+    }
     // The dark foot of the body.
     c.shade(r, 0.975, |p| {
         let z = l.side_z(p[0]);
-        px(z, l.sill(z) + 0.052)[1] - p[1]
+        // The bumpers reach round to the wheels.
+        let dark = if z > f {
+            s.dark[0]
+        } else if z < b {
+            s.dark[1]
+        } else {
+            s.dark[2]
+        };
+        px(z, l.sill(z) + dark)[1] - p[1]
     });
 }
 
@@ -288,6 +335,9 @@ fn top(c: &mut Canvas, l: &Lay) {
     let r = at::TOP;
     let s = &l.s;
     let px = |x: f32, z: f32| l.top_px(x, z);
+    if !bonnet(l) {
+        return;
+    }
     // Bonnet: a line along the wings to the inner end of the headlight;
     // boot lid.
     let nose = l.nose();
@@ -300,6 +350,9 @@ fn top(c: &mut Canvas, l: &Lay) {
         px(end[0], end[2]),
     ];
     c.seam(r, &bend(&q), false, 0.75);
+    if s.rear != Rear::Lid {
+        return;
+    }
     let q = [
         px(LID + 0.02, s.belt_z[0] + 0.25),
         px(LID, 0.05 - nose),

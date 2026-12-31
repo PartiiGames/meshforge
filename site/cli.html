@@ -436,7 +436,7 @@ hint.</p>
 meshforge make - -o DIR --agent     # for a tool that passes on an AI agent's recipes</code></pre>
 <p>(since 0.6.0) One recipe in, one finished model out. The recipe is a kind of the <code>asset</code>
 command with its fields, <code>{"kind":"tree","seed":7,"size":[3,4,3]}</code>; <code>car</code>
-or <code>vehicle</code>, with the fields of the <code>vehicle</code> command, <code>{"kind":"car","color":"blue"}</code>; <code>dog</code>, <code>cat</code>, <code>fox</code>,
+or <code>vehicle</code>, with the fields of the <code>vehicle</code> command, <code>{"kind":"car","color":"blue"}</code>, whose <code>style</code> makes it a <code>pickup</code>, <code>van</code>, <code>bus</code>, <code>truck</code>, <code>sports</code> car or <code>tractor</code>: <code>{"kind":"car","style":"bus"}</code>; <code>dog</code>, <code>cat</code>, <code>fox</code>,
 or <code>animal</code> with a <code>species</code>, with the fields of the <code>animal</code> command,
 <code>{"kind":"dog","leg_length":0.3}</code> (cars and animals since 0.7.0, <code>cat</code> and <code>fox</code> by name since 0.8.0); or any commands, <code>{"commands":[...]}</code>. All take three optional keys:</p>
 <ul>

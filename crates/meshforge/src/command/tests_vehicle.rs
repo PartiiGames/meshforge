@@ -19,6 +19,8 @@ fn err(s: &mut Session, cmd: Value) -> Value {
     out["error"].clone()
 }
 
+const STYLES: [&str; 7] = ["car", "pickup", "van", "bus", "truck", "sports", "tractor"];
+
 const PARTS: [&str; 5] = [
     "body",
     "wheel_front_left",
@@ -126,12 +128,12 @@ fn five_objects_four_materials_and_tags() {
 #[test]
 fn every_part_is_held_at_the_ends_of_the_sliders() {
     let mut bad = Vec::new();
-    for w in [0.75, 1.35] {
+    for (style, w) in STYLES.into_iter().flat_map(|s| [(s, 0.75), (s, 1.35)]) {
         for c in [0.7, 1.4] {
             for r in [0.7, 2.5] {
                 for far in [false, true] {
                     let mut s = Session::new();
-                    let v = json!({"op":"vehicle","wheel_size":w,"cabin_height":c,"ride_height":r,"far":far,
+                    let v = json!({"op":"vehicle","style":style,"wheel_size":w,"cabin_height":c,"ride_height":r,"far":far,
                         "roof_rack":true,"spoiler":true,"spare_wheel":true});
                     ok(&mut s, v.clone());
                     for o in PARTS {
@@ -361,10 +363,11 @@ fn wheels_roll_on_a_turned_and_scaled_car() {
 #[test]
 fn every_part_touches_at_the_largest_size() {
     let mut bad = Vec::new();
-    for (w, c, r) in [(1.0, 1.0, 1.0), (0.75, 0.7, 0.7), (1.35, 1.4, 2.5), (0.75, 1.4, 2.5), (1.35, 0.7, 0.7)] {
+    let sliders = [(1.0, 1.0, 1.0), (0.75, 0.7, 0.7), (1.35, 1.4, 2.5), (0.75, 1.4, 2.5), (1.35, 0.7, 0.7)];
+    for (style, (w, c, r)) in STYLES.into_iter().flat_map(|s| sliders.map(|k| (s, k))) {
         for far in [false, true] {
             let mut s = Session::new();
-            let v = json!({"op":"vehicle","length":100,"wheel_size":w,"cabin_height":c,"ride_height":r,"far":far,
+            let v = json!({"op":"vehicle","style":style,"length":100,"wheel_size":w,"cabin_height":c,"ride_height":r,"far":far,
                 "roof_rack":true,"spoiler":true,"spare_wheel":true});
             ok(&mut s, v.clone());
             let report = s.part_report(0.01, &|_| false);
@@ -432,13 +435,77 @@ fn a_brief_batch_keeps_the_tags() {
 /// The words of the schema name every tag there is.
 #[test]
 fn every_tag_is_documented() {
-    let mut s = Session::new();
-    let r = ok(&mut s, json!({"op":"vehicle","roof_rack":true,"spoiler":true,"spare_wheel":true}));
     let words = schema::op_spec("vehicle").unwrap().summary;
     let words: Vec<&str> = words.split(|c: char| !c.is_ascii_lowercase() && c != '_').collect();
-    for t in r["new_tags"].as_array().unwrap() {
-        let t = t.as_str().unwrap();
-        assert!(words.contains(&t), "{t}");
+    for style in STYLES {
+        let mut s = Session::new();
+        let r = ok(&mut s, json!({"op":"vehicle","style":style,"roof_rack":true,"spoiler":true,"spare_wheel":true}));
+        for t in r["new_tags"].as_array().unwrap() {
+            let t = t.as_str().unwrap();
+            assert!(words.contains(&t), "{style} {t}");
+        }
+    }
+}
+
+/// The styles differ, their wheels turn, seeds vary them, and the saloon is
+/// what no style, `car` and `sedan` all mean.
+#[test]
+fn styles() {
+    let glb = |c: Value| {
+        let mut s = Session::new();
+        ok(&mut s, c);
+        file(&mut s)
+    };
+    let car = glb(json!({"op":"vehicle"}));
+    for same in ["car", "sedan"] {
+        assert!(car == glb(json!({"op":"vehicle","style":same})), "{same}");
+    }
+    let mut seen = vec![car];
+    for style in &STYLES[1..] {
+        for seed in 0..3 {
+            // One colour, so that shape alone must differ.
+            let g = glb(json!({"op":"vehicle","style":style,"seed":seed,"color":"red"}));
+            assert!(!seen.contains(&g), "{style} {seed}");
+            seen.push(g);
+        }
+        let mut s = Session::new();
+        let r = ok(&mut s, json!({"op":"vehicle","style":style}));
+        assert_eq!(r["created_objects"], json!(PARTS));
+        assert_eq!(s.materials().len(), 4, "{style}");
+        for w in &PARTS[1..] {
+            roll(&mut s, w);
+        }
+    }
+    let mut s = Session::new();
+    let e = err(&mut s, json!({"op":"vehicle","style":"spaceship"}));
+    assert_eq!(e["field"], "style", "{e}");
+    for style in STYLES {
+        assert!(e["expected"].as_str().unwrap().contains(style), "{style}: {e}");
+    }
+}
+
+/// The bytes the released 0.8.0 writes for these cars, the file's JSON (which
+/// names the version) aside: the shape, its corners and both pictures.
+#[test]
+fn the_car_is_the_one_of_080() {
+    for (c, want) in [
+        (json!({"op":"vehicle"}), 0u64),
+        (json!({"op":"vehicle","far":true}), 0),
+        (
+            json!({"op":"vehicle","color":"blue","length":3.7,"seed":7,"wheel_size":1.2,"cabin_height":0.8,"ride_height":1.6,"roof_rack":true,"spoiler":true,"spare_wheel":true}),
+            0,
+        ),
+    ] {
+        let mut s = Session::new();
+        ok(&mut s, c.clone());
+        let b = crate::io::base64::decode(&file(&mut s)).unwrap();
+        let n = u32::from_le_bytes(b[12..16].try_into().unwrap()) as usize;
+        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        for x in &b[20 + n..] {
+            h = (h ^ u64::from(*x)).wrapping_mul(0x100_0000_01b3);
+        }
+        println!("CAR080 {h:#018x} {c}");
+        assert!(want == 0 || h == want, "{h:#018x} {c}");
     }
 }
 

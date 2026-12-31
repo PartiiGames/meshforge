@@ -435,7 +435,7 @@ Exit codes: 0 pass, 3 fail, 1 the file could not be read, 2 usage error.")]
 Examples:
   meshforge make '{\"kind\":\"barrel\"}' -o out
   meshforge make '{\"kind\":\"tree\",\"seed\":7,\"name\":\"old_oak\",\"size\":[3,4,3]}' -o out
-  meshforge make '{\"kind\":\"car\",\"color\":\"blue\"}' -o out
+  meshforge make '{\"kind\":\"car\",\"color\":\"blue\"}' -o out     \"style\": pickup, van, bus, truck, sports, tractor
   meshforge make '{\"kind\":\"dog\",\"leg_length\":0.3}' -o out     an animal: walks, and writes creature.json too
   meshforge make lantern.json -o out         {\"name\":\"lantern\",\"commands\":[...]}
   meshforge make - -o out --agent            a recipe from an AI agent, on stdin

@@ -2731,7 +2731,7 @@ on a shield, ...); <code>hoops</code>, <code>bulge</code>,
 <code>steps</code>, <code>arch</code>, <code>crowns</code> or <code>pieces</code> out of range; windows that do not fit the wall; more
 fence panels or pickets than the length can hold (<code>panels</code>, <code>pickets</code>).</p>
 <h3 id="vehicle">vehicle</h3>
-<p>(since 0.7.0) Builds a whole car in one call: a shaped body with wheel arches, sunk
+<p>(since 0.7.0) Builds a whole car, or by <code>style</code> another vehicle, in one call: a shaped body with wheel arches, sunk
 windows, lamps, bumpers, door lines and a blank number plate, and four
 wheels with tread and rims. It stands on y = 0, faces +z and has its left
 side at +x. It is five closed objects, so a game can turn the wheels:</p>
@@ -2762,9 +2762,9 @@ it a second vehicle in the session is <code>vehicle2_...</code>.</p>
 <div class="table"><table>
 <thead><tr><th>Field</th><th>Default</th><th></th></tr></thead>
 <tbody>
-<tr><td><code>style</code></td><td><code>"car"</code></td><td></td></tr>
+<tr><td><code>style</code></td><td><code>"car"</code></td><td>which vehicle, see below (since the version after 0.8.0; before, only <code>"car"</code>)</td></tr>
 <tr><td><code>color</code></td><td>by <code>seed</code>; 0 is red</td><td>a name (<code>"blue"</code>), <code>"#rrggbb"</code> or linear <code>[r,g,b]</code></td></tr>
-<tr><td><code>length</code></td><td>4.6</td><td>metres, 0.05 to 100; width and height follow</td></tr>
+<tr><td><code>length</code></td><td>the style's</td><td>metres, 0.05 to 100; width and height follow</td></tr>
 <tr><td><code>center</code></td><td><code>[0,0,0]</code></td><td>middle of its place on the ground</td></tr>
 <tr><td><code>wheel_size</code></td><td>1</td><td>factor, 0.75 to 1.35</td></tr>
 <tr><td><code>cabin_height</code></td><td>1</td><td>factor, 0.7 to 1.4</td></tr>
@@ -2773,18 +2773,34 @@ it a second vehicle in the session is <code>vehicle2_...</code>.</p>
 <tr><td><code>roof_rack</code>, <code>spoiler</code>, <code>spare_wheel</code></td><td><code>false</code></td><td>parts to add</td></tr>
 <tr><td><code>far</code></td><td><code>false</code></td><td>the version for a distance: at most a quarter of the triangles</td></tr>
 </tbody></table></div>
+<div class="table"><table>
+<thead><tr><th><code>style</code></th><th>What it is</th><th>Length</th></tr></thead>
+<tbody>
+<tr><td><code>car</code> (or <code>sedan</code>)</td><td>a saloon with four doors</td><td>4.6</td></tr>
+<tr><td><code>pickup</code></td><td>four doors and an open bed</td><td>5.4</td></tr>
+<tr><td><code>van</code></td><td>a delivery van: glass in front, a sliding door, two rear doors</td><td>5.2</td></tr>
+<tr><td><code>bus</code></td><td>a city bus with its doors on the right</td><td>10.4</td></tr>
+<tr><td><code>truck</code></td><td>a short cab and a box on a frame; twin rear tyres, still one object a side</td><td>7</td></tr>
+<tr><td><code>sports</code></td><td>a low sports car with two doors</td><td>4.4</td></tr>
+<tr><td><code>tractor</code></td><td>a farm tractor with a cab, its rear wheels larger</td><td>4</td></tr>
+</tbody></table></div>
+<p>Every style takes every field, has the same five objects and faces +z. The
+<code>spoiler</code> of van, bus, truck and tractor stands on the roof. A field for a
+part a style lacks does not exist: doors and beds do not open.</p>
 <p>Under 10,000 triangles with every part on. Four materials, <code>paint</code> (its
 colour is the vehicle's), <code>glass</code>, <code>trim</code> and <code>lights</code>, share two session
 images, <code>vehicle</code> (1024 px) and <code>vehicle_metal</code> (256 px). Faces are tagged
 by part (<code>new_tags</code>, which a <code>brief</code> reply keeps): <code>body</code>, <code>roof</code>, <code>glass</code>,
 <code>window_trim</code>, <code>headlights</code>, <code>taillights</code>, <code>reflectors</code>, <code>grille</code>, <code>plates</code>,
 <code>mirrors</code>, <code>handles</code>, <code>wipers</code>, <code>aerial</code>, <code>exhaust</code>, <code>axles</code>, <code>wheel_wells</code>,
-<code>underside</code>, <code>roof_rack</code>, <code>spoiler</code>, <code>spare_wheel</code>; on the wheels <code>tyre</code>,
-<code>rim</code>, <code>brake</code>.
+<code>underside</code>, <code>roof_rack</code>, <code>spoiler</code>, <code>spare_wheel</code>; in some styles also
+<code>bed</code>, <code>doors</code>, <code>sign</code>, <code>roof_units</code>, <code>box</code>, <code>frame</code>, <code>tank</code>, <code>engine</code>,
+<code>fenders</code>, <code>beacon</code>; on the wheels <code>tyre</code>, <code>rim</code>, <code>brake</code>.
 <code>meshforge make '{"kind":"vehicle","color":"blue"}'</code> (or <code>"kind":"car"</code>)
-writes the car and its far version: there <code>name</code> only names the files, and <code>far</code> is refused.</p>
+writes the car and its far version, <code>'{"kind":"car","style":"truck"}'</code> a truck's: there <code>name</code> only names the files, and <code>far</code> is refused.</p>
 <pre><code>{"op":"vehicle","name":"car","color":"blue"}</code></pre>
 <pre><code>{"op":"vehicle","name":"taxi","color":"yellow","roof_rack":true,"wheel_size":1.1,"center":[3,0,0]}</code></pre>
+<pre><code>{"op":"vehicle","style":"bus","color":"teal","center":[-4,0,0]}</code></pre>
 <h3 id="garment">garment</h3>
 <p>(since 0.6.0) A garment sewn from a pattern, as a new object. <code>kind</code>:</p>
 <ul>

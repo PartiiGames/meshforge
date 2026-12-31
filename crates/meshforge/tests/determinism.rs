@@ -642,10 +642,10 @@ fn asset_kinds_hash() -> u64 {
 /// Vehicles near and far, at the default sliders and at both ends with
 /// every optional part: positions, normals, UVs, colours, faces, materials
 /// and tags, and the painted pictures.
-fn vehicle_hash() -> u64 {
-    use meshforge::ops::{vehicle, vehicle_atlas, vehicle_metal, VehicleParams, VehicleStyle};
+fn vehicle_hash(styles: &[meshforge::ops::VehicleStyle]) -> u64 {
+    use meshforge::ops::{vehicle, vehicle_atlas, vehicle_metal, VehicleParams};
     let mut h = 0xcbf2_9ce4_8422_2325u64;
-    for style in VehicleStyle::ALL {
+    for &style in styles {
         for (k, on) in [([1.0f32; 3], false), ([0.75, 1.4, 2.5], true), ([1.35, 0.7, 0.7], true)] {
             for far in [false, true] {
                 let p = VehicleParams {
@@ -1571,7 +1571,11 @@ fn cases() -> Vec<Case> {
     });
     v.push(Case {
         name: "asset/vehicle".to_string(),
-        run: Box::new(vehicle_hash),
+        run: Box::new(|| vehicle_hash(&meshforge::ops::VehicleStyle::ALL[..1])),
+    });
+    v.push(Case {
+        name: "asset/vehicle_styles".to_string(),
+        run: Box::new(|| vehicle_hash(&meshforge::ops::VehicleStyle::ALL[1..])),
     });
     v.push(Case {
         name: "asset/narrow_tree".to_string(),
@@ -1924,8 +1928,11 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // Measured in the released 0.7.0 (see `asset_fields_070_hash`).
     ("asset/fields_070", 0x461068e39fa872b0, 0x461068e39fa872b0),
     // Vehicles (see `vehicle_hash`): native with rayon, without, and wasm32
-    // measured equal (lindii-vehicle, boat run m3).
+    // measured equal (lindii-vehicle, boat run m3). This is the car as 0.7.0
+    // and 0.8.0 released it: session files build it again, so it never changes.
     ("asset/vehicle", 0x0d2639dfa546623a, 0x0d2639dfa546623a),
+    // The other styles.
+    ("asset/vehicle_styles", 0x0, 0x0),
     ("asset/textures", 0xb3193089e41de3fa, 0xb3193089e41de3fa),
     // The rock's picture since 0.8.0.
     ("asset/strata", 0x7abaf0414722f33f, 0x7abaf0414722f33f),

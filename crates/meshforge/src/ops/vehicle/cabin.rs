@@ -1,7 +1,7 @@
 //! The glass house: a closed shell that stands in the lower body, with sunk
 //! windows, posts and a rounded roof.
 
-use super::layout::{at, Lay};
+use super::layout::{at, Build, Lay};
 use super::shell::{lerp, poly, Look, Mat, Shell, Uv, P2, P3};
 use super::tub::{cap, outs, paint, quarter, trim, BLACK, CHROME};
 
@@ -48,13 +48,14 @@ pub(super) fn cabin(b: &mut Shell, l: &Lay) -> Cabin {
     } else {
         (0..s.glass.len()).collect()
     };
-    let posts = &s.posts[..l.n(s.posts.len(), 1)];
     let (low, high) = (LEVELS[2][0], LEVELS[4][0]);
     let mut side: Vec<P3> = vec![[0.0, low, high]];
     let mut post: Vec<bool> = vec![true];
+    let mut blank = vec![false];
     for &k in &keep {
         side.push(s.glass[k]);
-        post.push(posts.contains(&k) || Some(&k) == keep.last());
+        post.push(s.posts.contains(&k) || s.blank.contains(&k) || Some(&k) == keep.last());
+        blank.push(s.blank.contains(&k));
     }
     side.push([1.0, low, high]);
     let ns = side.len() - 1;
@@ -74,6 +75,18 @@ pub(super) fn cabin(b: &mut Shell, l: &Lay) -> Cabin {
         )
     };
     let (lf, lr) = (0.23f32, 0.24f32);
+    // Where a share of the side lies between its ends `a` and `e`.
+    let u = s.upright;
+    let post_z = lerp(s.belt_z[1] - lf, s.belt_z[0] + lr, u);
+    let along = |a: f32, e: f32, q: f32| {
+        if u == 0.0 {
+            lerp(a, e, q)
+        } else if q < u {
+            lerp(a, post_z, q / u)
+        } else {
+            lerp(post_z, e, (q - u) / (1.0 - u))
+        }
+    };
     // The far version keeps some of the near one's columns, so that its
     // windscreen and rear window end at the same posts.
     let arc = |half: f32, l0: f32| -> Vec<P2> {
@@ -94,7 +107,7 @@ pub(super) fn cabin(b: &mut Shell, l: &Lay) -> Cabin {
                 .iter()
                 .map(|p| [p[0], zf - lf + p[1]])
                 .collect();
-            plan.extend(side[1..].iter().map(|q| [half, lerp(a, e, q[0])]));
+            plan.extend(side[1..].iter().map(|q| [half, along(a, e, q[0])]));
             plan.extend(
                 arc(half, lr)
                     .iter()
@@ -114,7 +127,7 @@ pub(super) fn cabin(b: &mut Shell, l: &Lay) -> Cabin {
                             t = lerp(b, h, (t - low) / (high - low));
                             let (zr, zf) = ends(t);
                             let x = lerp(s.belt_half, s.roof_half, t);
-                            p = [x, lerp(zf - lf, zr + lr, q)];
+                            p = [x, along(zf - lf, zr + lr, q)];
                         }
                     }
                     let inset = poly(&LEVELS, t);
@@ -151,9 +164,11 @@ pub(super) fn cabin(b: &mut Shell, l: &Lay) -> Cabin {
             let sill = levels[r][0] >= 0.0 && levels[r + 1][0] <= 0.06;
             let k = i.wrapping_sub(nq);
             let is_post = k < ns && k > 0 && k < ns - 1 && post[k];
-            let look = if sill && k < ns {
+            let look = if win(r) && k < ns && blank[k] {
+                paint("body", Uv::Side)
+            } else if sill && k < ns {
                 Look {
-                    color: CHROME,
+                    color: if s.chrome { CHROME } else { BLACK },
                     ..trim("window_trim", BLACK)
                 }
             } else if sill || (win(r) && is_post) {
@@ -185,11 +200,14 @@ pub(super) fn cabin(b: &mut Shell, l: &Lay) -> Cabin {
     // The panes show the dark cabin: atlas places by position.
     for (region, k) in [(&front, 0), (&rear, 1)]
         .into_iter()
-        .chain(sides.iter().enumerate().map(|(i, s)| (s, 2 + i / 2)))
+        .chain(sides.iter().enumerate().map(|(i, p)| (p, if i < s.seats { 2 } else { 3 })))
     {
-        // No seat behind the third side window.
+        let ends = k < 2;
+        // No seat behind the last side windows.
+        // A tractor's one seat shows from the side.
+        let k = if k < 2 && s.build == Build::Tractor { 3 } else { k };
         let r = at::PANES.get(k).copied().unwrap_or(at::GLASS);
-        let on = |p: P3| if k < 2 { p[0] } else { -p[2] };
+        let on = |p: P3| if ends { p[0] } else { -p[2] };
         let ps = || region.iter().flat_map(|&f| b.faces[f].v.iter().map(|&v| b.pos[v as usize]));
         let lo = ps().fold([f32::MAX; 2], |a, p| [a[0].min(on(p)), a[1].min(p[1])]);
         let hi = ps().fold([f32::MIN; 2], |a, p| [a[0].max(on(p)), a[1].max(p[1])]);

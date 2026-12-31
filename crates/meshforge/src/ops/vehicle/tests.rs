@@ -104,7 +104,7 @@ fn sound(o: &VehicleObject, scale: f64, what: &str) {
 #[test]
 fn uvs_have_area() {
     let mut wrong = Vec::new();
-    for i in 0..18 {
+    for (style, i) in VehicleStyle::ALL.into_iter().flat_map(|s| (0..18).map(move |i| (s, i))) {
         let far = i >= 9;
         let end = |k: usize| ENDS[k][((i % 9 - 1) >> k) & 1];
         let [w, c, r] = if i % 9 == 0 { [1.0; 3] } else { [end(0), end(1), end(2)] };
@@ -113,7 +113,7 @@ fn uvs_have_area() {
             roof_rack: true,
             spoiler: true,
             spare_wheel: true,
-            ..with(VehicleStyle::Car, w, c, r)
+            ..with(style, w, c, r)
         };
         for o in vehicle(&p).unwrap() {
             let mut bad: std::collections::BTreeMap<&str, f64> = Default::default();
@@ -134,7 +134,7 @@ fn uvs_have_area() {
             }
             let sum: f64 = bad.values().sum();
             if sum >= 0.003 * all {
-                wrong.push(format!("{} far {far}, {w} {c} {r}: {sum} of {all} m2: {bad:?}", o.name));
+                wrong.push(format!("{style:?} {} far {far}, {w} {c} {r}: {sum} of {all} m2: {bad:?}", o.name));
             }
         }
     }
@@ -167,7 +167,7 @@ fn whole(p: &VehicleParams, what: &str) -> usize {
         // On the ground, its axle through the middle of its bounds.
         assert!((lo[1] - p.center[1]).abs() < 1e-3 * k, "{what} {lo:?}");
         let mid = [0, 1, 2].map(|k| 0.5 * (lo[k] + hi[k]));
-        assert!((mid[1] - p.center[1] - l.hub_y * k).abs() < 1e-3 * k, "{what}");
+        assert!((mid[1] - p.center[1] - l.radius((i - 1) / 2) * k).abs() < 1e-3 * k, "{what}");
         let z = p.center[2] + l.s.axle[(i - 1) / 2] * k;
         assert!((mid[2] - z).abs() < 1e-3 * k, "{what} {mid:?} {z}");
         assert_eq!(mid[0] > p.center[0], i % 2 == 1, "{what}: left is +x");
@@ -191,7 +191,9 @@ fn with(style: VehicleStyle, w: f32, c: f32, r: f32) -> VehicleParams {
 /// and far, all wheel designs.
 #[test]
 fn sound_and_inside_its_budget_at_every_corner() {
+    let mut wrong = Vec::new();
     for style in VehicleStyle::ALL {
+        let (mut most, mut share) = (0, 0.0f64);
         for i in 0..27 {
             let at = |k: usize, j: usize| [ENDS[k][0], 1.0, ENDS[k][1]][j];
             let p = with(style, at(0, i % 3), at(1, i / 3 % 3), at(2, i / 9));
@@ -205,12 +207,20 @@ fn sound_and_inside_its_budget_at_every_corner() {
                 };
                 let what = format!("{p:?}");
                 let near = whole(&p, &what);
-                assert!(near <= 9_900, "{near} triangles: {what}");
+                if near > 9_900 {
+                    wrong.push(format!("{near} triangles: {what}"));
+                }
                 let far = whole(&VehicleParams { far: true, ..p }, &what);
-                assert!(far * 4 <= near, "far {far} of {near}: {what}");
+                if far * 4 > near {
+                    wrong.push(format!("far {far} of {near}: {what}"));
+                }
+                most = most.max(near);
+                share = share.max(far as f64 / near as f64);
             }
         }
+        println!("{style:?}: at most {most} triangles, far at most {share:.4}");
     }
+    assert!(wrong.is_empty(), "{} faults, first: {:#?}", wrong.len(), &wrong[..wrong.len().min(9)]);
 }
 
 /// The roof is one sheet: no face of it looks down. A fold at its corners
@@ -218,15 +228,19 @@ fn sound_and_inside_its_budget_at_every_corner() {
 #[test]
 fn the_roof_does_not_fold() {
     let mut bad = Vec::new();
-    for i in 0..18 {
+    for (style, i) in VehicleStyle::ALL.into_iter().flat_map(|s| (0..18).map(move |i| (s, i))) {
         let at = |k: usize, j: usize| [ENDS[k][0], 1.0, ENDS[k][1]][j];
         let p = VehicleParams {
             far: i >= 9,
-            ..with(VehicleStyle::Car, 1.0, at(1, i % 3), at(2, i / 3 % 3))
+            ..with(style, 1.0, at(1, i % 3), at(2, i / 3 % 3))
         };
         let o = vehicle(&p).unwrap().remove(0);
         let faces = || o.faces.iter().zip(&o.face_tag);
-        let roof = || faces().filter(|(_, &t)| o.tags[t as usize] == "roof").map(|(f, _)| f);
+        // The cabin's: a tractor has a slab over it.
+        let first = o.face_tag.iter().position(|&t| o.tags[t as usize] == "roof").unwrap();
+        let part = parts(&o);
+        let same = |i: usize| part[i] == part[first] && o.tags[o.face_tag[i] as usize] == "roof";
+        let roof = || faces().enumerate().filter(|(i, _)| same(*i)).map(|(_, (f, _))| f);
         let y = |v: &u32| o.positions[*v as usize][1];
         // The sheet rises 40 mm above its edge.
         let top = roof().flatten().map(y).fold(f32::MIN, f32::max);
@@ -236,10 +250,11 @@ fn the_roof_does_not_fold() {
             let q = |k: usize| o.positions[f[k] as usize];
             let n = (1..f.len() - 1).map(|k| cross(sub(q(k), q(0)), sub(q(k + 1), q(0)))[1]);
             if n.clone().any(|y| y <= 0.0) {
-                bad.push((i, q(0)));
+                bad.push((style, i, q(0)));
             }
         }
-        assert!(seen > 10, "{p:?}: only {seen} faces checked");
+        // (A tractor's cab is short.)
+        assert!(seen > if style == VehicleStyle::Tractor { 5 } else { 10 }, "{p:?}: only {seen} faces checked");
     }
     assert!(bad.is_empty(), "{} folded faces: {:?}", bad.len(), &bad[..bad.len().min(4)]);
 }
@@ -295,12 +310,14 @@ fn bad_values_name_their_field() {
 /// flicker.
 #[test]
 fn no_coplanar_faces_between_parts() {
-    for (w, c, r) in [(1.0, 1.0, 1.0), (0.75, 1.4, 2.5), (1.35, 0.7, 0.7)] {
+    let sliders = [(1.0, 1.0, 1.0), (0.75, 1.4, 2.5), (1.35, 0.7, 0.7)];
+    let mut wrong = Vec::new();
+    for (style, (w, c, r)) in VehicleStyle::ALL.into_iter().flat_map(|s| sliders.map(|k| (s, k))) {
         let p = VehicleParams {
             roof_rack: true,
             spoiler: true,
             spare_wheel: true,
-            ..with(VehicleStyle::Car, w, c, r)
+            ..with(style, w, c, r)
         };
         for o in vehicle(&p).unwrap() {
             let part = parts(&o);
@@ -344,18 +361,19 @@ fn no_coplanar_faces_between_parts() {
                             b.p.iter().all(|&q| dot(sub(q, a.p[k]), m) / l > -1e-3)
                         })
                     };
-                    assert!(
-                        apart(a, b) || apart(b, a),
-                        "{} {} on {} at {:?}, sliders {w} {c} {r}",
-                        o.name,
-                        a.tag,
-                        b.tag,
-                        a.p[0]
-                    );
+                    if !apart(a, b) && !apart(b, a) {
+                        wrong.push(format!(
+                            "{style:?} {} {} on {} at {:?}, sliders {w} {c} {r}",
+                            o.name, a.tag, b.tag, a.p[0]
+                        ));
+                    }
                 }
             }
         }
     }
+    wrong.sort();
+    wrong.dedup_by_key(|w| w.split(" at ").next().unwrap().to_string());
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// The front wheels steer 30 degrees either way about their pivots, at any
@@ -363,11 +381,14 @@ fn no_coplanar_faces_between_parts() {
 #[test]
 fn wheels_have_room_to_steer() {
     let (s, k) = shell::sincos(30f32.to_radians());
-    for w in [VEHICLE_WHEEL[0], 1.0, 1.1, 1.2, VEHICLE_WHEEL[1]] {
+    let sizes = [VEHICLE_WHEEL[0], 1.0, 1.1, 1.2, VEHICLE_WHEEL[1]];
+    // A tractor's wheels stand free.
+    let styles = VehicleStyle::ALL.into_iter().filter(|s| *s != VehicleStyle::Tractor);
+    for (style, w) in styles.flat_map(|s| sizes.map(|w| (s, w))) {
         for far in [false, true] {
             let p = VehicleParams {
                 far,
-                ..with(VehicleStyle::Car, w, 1.0, 1.0)
+                ..with(style, w, 1.0, 1.0)
             };
             let v = vehicle(&p).unwrap();
             let deep = lay(&p).well();
@@ -387,7 +408,7 @@ fn wheels_have_room_to_steer() {
                     let d = [q[0] - c[0], q[1] - c[1], q[2] - c[2]];
                     for s in [s, -s] {
                         let x = side * (c[0] + d[0] * k + d[2] * s);
-                        assert!(x > deep, "wheel_size {w} far {far}: tyre at {x}, well at {deep}");
+                        assert!(x > deep, "{style:?} wheel_size {w} far {far}: tyre at {x}, well at {deep}");
                     }
                 }
             }
@@ -399,11 +420,12 @@ fn wheels_have_room_to_steer() {
 /// axles: a wheel turned about its pivot runs true.
 #[test]
 fn wheels_run_true_about_their_pivots() {
-    for (w, r) in [(0.75, 0.7), (1.0, 1.0), (1.35, 2.5)] {
+    let sliders = [(0.75, 0.7), (1.0, 1.0), (1.35, 2.5)];
+    for (style, (w, r)) in VehicleStyle::ALL.into_iter().flat_map(|s| sliders.map(|k| (s, k))) {
         let near = VehicleParams {
             length: Some(3.1),
             center: [5.0, 0.5, -2.0],
-            ..with(VehicleStyle::Car, w, 1.0, r)
+            ..with(style, w, 1.0, r)
         };
         let far = VehicleParams {
             far: true,

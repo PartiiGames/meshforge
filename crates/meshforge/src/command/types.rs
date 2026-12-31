@@ -6299,9 +6299,22 @@ pub enum CoatPatternArg {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VehicleStyleArg {
-    /// Saloon car.
+    /// Saloon car (`sedan` too).
     #[default]
+    #[serde(alias = "sedan")]
     Car,
+    /// Pickup with four doors and an open bed.
+    Pickup,
+    /// Delivery van.
+    Van,
+    /// City bus.
+    Bus,
+    /// Box truck.
+    Truck,
+    /// Sports car.
+    Sports,
+    /// Farm tractor.
+    Tractor,
 }
 
 /// `vehicle` paint colour.

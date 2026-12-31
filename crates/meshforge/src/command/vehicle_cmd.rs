@@ -98,6 +98,12 @@ pub(super) fn params_of(cmd: &Command) -> Option<VehicleParams> {
     Some(VehicleParams {
         style: match style.unwrap_or_default() {
             VehicleStyleArg::Car => VehicleStyle::Car,
+            VehicleStyleArg::Pickup => VehicleStyle::Pickup,
+            VehicleStyleArg::Van => VehicleStyle::Van,
+            VehicleStyleArg::Bus => VehicleStyle::Bus,
+            VehicleStyleArg::Truck => VehicleStyle::Truck,
+            VehicleStyleArg::Sports => VehicleStyle::Sports,
+            VehicleStyleArg::Tractor => VehicleStyle::Tractor,
         },
         length: *length,
         center: center.unwrap_or([0.0; 3]),

@@ -4,6 +4,7 @@
 //! its `length` at the end, so no slider meets a tiny or huge number.
 
 use super::shell::{lerp, smooth, Curve, P2, P3};
+use super::wheel::Rim;
 
 /// A rectangle of the texture atlas, pixels: x, y, width, height.
 pub(super) type Rect = [f32; 4];
@@ -38,9 +39,39 @@ pub(super) mod at {
     pub const LENS: Rect = [936.0, 980.0, 88.0, 44.0];
 }
 
+/// Which parts a style has besides body, cabin and wheels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Build {
+    /// Exhausts, reflectors, an aerial.
+    Car,
+    /// An open bed.
+    Pickup,
+    Van,
+    /// Doors, a sign, units on the roof.
+    Bus,
+    /// A frame with a box behind the cab.
+    Truck,
+    /// No lower body: a bonnet and an engine on their axles.
+    Tractor,
+}
+
+/// How the tail opens (painted).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Rear {
+    /// A boot lid.
+    Lid,
+    /// A flap over the whole width.
+    Gate,
+    /// Two doors.
+    Doors,
+    Plain,
+}
+
 /// One style's numbers, metres. `z` runs forward, `y` up from the ground.
+/// Pairs are front and rear unless they say otherwise.
 #[derive(Clone, Debug)]
 pub(super) struct Style {
+    pub build: Build,
     pub length: f32,
     /// Half the body's width.
     pub half: f32,
@@ -50,8 +81,31 @@ pub(super) struct Style {
     pub axle: P2,
     pub wheel_r: f32,
     pub wheel_w: f32,
+    /// The rear wheels' radius and width, as factors.
+    pub rear_wheel: P2,
+    /// How far out the wheels reach.
+    pub outer: P2,
+    pub rim: Rim,
+    /// Two tyres side by side at the rear.
+    pub twin: bool,
     /// Underside of the body.
     pub floor: f32,
+    /// How high the posts over the axles reach.
+    pub post: P2,
+    /// Axles that stand in arches of the lower body, from the front.
+    pub arches: usize,
+    /// Rear end of the lower body, `z`.
+    pub tail: f32,
+    /// Exponent of nose and tail in plan: larger is squarer.
+    pub blunt: P2,
+    /// Length of the bent part of nose and tail; what is left to the wheels
+    /// runs straight.
+    pub bend: P2,
+    /// Rows of the lower body: share of the height, and how far the skin
+    /// lies inside the widest line on the side, at the nose and at the tail.
+    pub rows: [[f32; 4]; 12],
+    /// Columns of a tail light, near and far.
+    pub tail_cols: [usize; 2],
     /// Shoulder line `(z, y)`, rear to front.
     pub shoulder: Vec<P2>,
     /// How much the middle of the deck rises over the shoulder `(z, y)`.
@@ -70,58 +124,38 @@ pub(super) struct Style {
     pub glass_far: Vec<usize>,
     /// Posts between the panes: the entry of `glass` each starts at.
     pub posts: Vec<usize>,
+    /// Entries of `glass` that start a closed, painted stretch.
+    pub blank: Vec<usize>,
+    /// Behind this share posts stand upright; 0: they lean with the ends.
+    pub upright: f32,
+    /// Side windows that show a seat.
+    pub seats: usize,
+    /// A bright line under the side glass.
+    pub chrome: bool,
+    /// One low, tall opening in the nose instead of a grille under the bonnet.
+    pub mouth: bool,
     /// Front edges of the doors and the last door's rear edge, `z`.
     pub doors: Vec<f32>,
-}
-
-pub(super) fn car() -> Style {
-    Style {
-        length: 4.6,
-        half: 0.92,
-        height: 1.43,
-        axle: [1.42, -1.33],
-        wheel_r: 0.345,
-        wheel_w: 0.235,
-        floor: 0.19,
-        shoulder: vec![
-            [-2.3, 0.90],
-            [-1.95, 0.925],
-            [-1.2, 0.93],
-            [0.2, 0.905],
-            [1.0, 0.87],
-            [1.7, 0.80],
-            [2.12, 0.70],
-            [2.3, 0.655],
-        ],
-        crown: vec![
-            [-2.3, 0.02],
-            [-1.8, 0.045],
-            [0.0, 0.05],
-            [0.95, 0.075],
-            [1.7, 0.07],
-            [2.3, 0.035],
-        ],
-        belt_z: [-1.76, 1.0],
-        roof_z: [-1.02, 0.10],
-        belt_half: 0.785,
-        roof_half: 0.60,
-        glass: vec![
-            [0.045, 0.06, 0.80],
-            [0.095, 0.05, 0.875],
-            [0.240, 0.05, 0.888],
-            [0.395, 0.05, 0.893],
-            [0.437, 0.05, 0.893],
-            [0.600, 0.05, 0.890],
-            [0.730, 0.05, 0.880],
-            [0.748, 0.05, 0.878],
-            [0.840, 0.05, 0.835],
-            [0.900, 0.05, 0.720],
-            [0.940, 0.07, 0.500],
-        ],
-        glass_far: vec![0, 3, 4, 8, 10],
-        posts: vec![3, 6],
-        doors: vec![0.86, -0.16, -1.08],
-    }
+    /// Where the doors' edges bend in.
+    pub door_y: f32,
+    /// Painted flaps on the side: `z` from, to, `y` from, to.
+    pub hatches: Vec<[f32; 4]>,
+    /// The side view of the atlas: its top `y`, and the height it shows.
+    pub map: P2,
+    /// Half the width the top view shows.
+    pub map_half: f32,
+    /// Front and rear view: half the width, and the top `y`.
+    pub map_end: P2,
+    /// How far up the dark foot of the body goes: nose, tail, side.
+    pub dark: [f32; 3],
+    pub rear: Rear,
+    /// Thickness of a slab on top of the cabin.
+    pub slab: f32,
+    /// Size of the door mirrors.
+    pub mirror: f32,
+    /// Pixels per metre of the plain patches of the atlas, as a factor: a
+    /// large vehicle must fit them too.
+    pub grain: f32,
 }
 
 /// The sliders, already checked.
@@ -157,6 +191,8 @@ pub(super) struct Lay {
 
 /// Room between tyre and arch.
 const GAP: f32 = 0.055;
+/// Room between twin tyres.
+pub(super) const TWIN: f32 = 0.03;
 
 /// How much of the body's height over the ground `ride_height` scales, and
 /// how far the body may come down, both as shares of that height.
@@ -177,7 +213,9 @@ impl Lay {
     /// Inner wall of the wheel wells, `x`: larger wheels need more room to
     /// steer.
     pub fn well(&self) -> f32 {
-        self.s.half - self.s.wheel_w - 0.17 - (0.5 * (self.r - self.s.wheel_r)).max(0.0)
+        let more = |a: f32, b: f32| (0.5 * (a - b)).max(0.0);
+        // 0.345: the car's own.
+        self.s.half - self.s.wheel_w - 0.17 - more(self.r, self.s.wheel_r) - more(self.s.wheel_r, 0.345)
     }
 
     pub fn new(s: Style, k: Sliders, far: bool) -> Lay {
@@ -206,6 +244,26 @@ impl Lay {
             far
         } else {
             near
+        }
+    }
+
+    /// Radius of the front (0) or rear (1) wheels.
+    pub fn radius(&self, i: usize) -> f32 {
+        self.r * [1.0, self.s.rear_wheel[0]][i]
+    }
+
+    /// Height of an axle over the body's own zero.
+    pub fn hub(&self, i: usize) -> f32 {
+        self.radius(i) - self.lift
+    }
+
+    /// Width of one wheel, with both its tyres.
+    pub fn wheel_wide(&self, i: usize) -> f32 {
+        let w = self.s.wheel_w * [1.0, self.s.rear_wheel[1]][i];
+        if self.s.twin && i == 1 {
+            2.0 * w + TWIN
+        } else {
+            w
         }
     }
 
@@ -243,6 +301,17 @@ impl Lay {
         belt + (self.s.height - belt) * self.cabin
     }
 
+    /// Where things on the roof stand.
+    pub fn top(&self) -> f32 {
+        self.roof() + self.s.slab
+    }
+
+    /// Height at a share of the way from belt to roof.
+    pub fn at_cabin(&self, t: f32) -> f32 {
+        let belt = self.shoulder.at(0.0);
+        lerp(belt, self.roof(), t)
+    }
+
     // ---- Texture ----
 
     /// Pixels per metre of the side and top views.
@@ -252,10 +321,11 @@ impl Lay {
 
     pub fn side_px(&self, z: f32, y: f32) -> P2 {
         let k = self.scale();
-        let ky = k.min((at::SIDE[3] - 8.0) / 0.98);
+        let [top, span] = self.s.map;
+        let ky = k.min((at::SIDE[3] - 8.0) / span);
         [
             at::SIDE[0] + 6.0 + (self.nose() - z) * k,
-            at::SIDE[1] + 4.0 + (1.08 - y).clamp(0.0, 0.98) * ky,
+            at::SIDE[1] + 4.0 + (top - y).clamp(0.0, span) * ky,
         ]
     }
 
@@ -265,18 +335,24 @@ impl Lay {
     }
 
     pub fn top_px(&self, x: f32, z: f32) -> P2 {
-        let k = self.scale();
+        let (k, w) = (self.scale(), self.s.map_half);
         [
             at::TOP[0] + 6.0 + (self.nose() - z) * k,
-            at::TOP[1] + 4.0 + x.abs().min(1.0) * k.min((at::TOP[3] - 8.0) / 1.0),
+            at::TOP[1] + 4.0 + x.abs().min(w) * k.min((at::TOP[3] - 8.0) / w),
         ]
     }
 
+    /// Pixels per metre of the front and rear views.
+    pub fn end_scale(&self) -> f32 {
+        (at::FRONT[2] - 8.0) / self.s.map_end[0]
+    }
+
     fn end_px(&self, r: Rect, p: P3) -> P2 {
-        let k = (r[2] - 8.0) / 1.05;
+        let k = self.end_scale();
+        let [half, top] = self.s.map_end;
         [
-            r[0] + 4.0 + p[0].abs().min(1.05) * k,
-            r[1] + 4.0 + ((1.0 - p[1]) * k).clamp(0.0, r[3] - 8.0),
+            r[0] + 4.0 + p[0].abs().min(half) * k,
+            r[1] + 4.0 + ((top - p[1]) * k).clamp(0.0, r[3] - 8.0),
         ]
     }
 

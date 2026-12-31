@@ -1,7 +1,7 @@
 //! A wheel about the x axis, its outer face towards +x: tyre, rim, spokes
 //! and brake disc, each closed.
 
-use super::layout::{at, Lay};
+use super::layout::{at, TWIN};
 use super::shell::{lerp, sincos, Look, Mat, Shell, Uv, P2, P3};
 use super::tub::{trim, BLACK};
 use std::f32::consts::TAU;
@@ -9,6 +9,28 @@ use std::f32::consts::TAU;
 const RUBBER: P3 = [0.028, 0.028, 0.030];
 const ALLOY: P3 = [0.50, 0.51, 0.53];
 const STEEL: P3 = [0.30, 0.30, 0.31];
+
+/// What fills the tyre.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Rim {
+    /// Spokes.
+    Alloy,
+    /// A pressed disc with holes.
+    Steel,
+    /// The same without holes, painted light, in a tyre with lugs.
+    Farm,
+}
+
+/// One wheel.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Spec {
+    pub r: f32,
+    /// Width of a tyre.
+    pub w: f32,
+    pub rim: Rim,
+    /// Two tyres side by side.
+    pub twin: bool,
+}
 
 fn metal(tag: &'static str, color: P3) -> Look {
     Look {
@@ -72,22 +94,27 @@ pub(super) enum Detail {
     Least,
 }
 
-pub(super) fn wheel(b: &mut Shell, l: &Lay, r: f32, design: u32, detail: Detail) {
-    let h = 0.5 * l.s.wheel_w;
+pub(super) fn wheel(b: &mut Shell, s: Spec, design: u32, detail: Detail) {
+    let (r, h) = (s.r, 0.5 * s.w);
     let near = detail == Detail::Near;
     let step = |a: usize, m: usize, f: usize| match detail {
         Detail::Near => a,
         Detail::Mid => m,
         Detail::Far | Detail::Least => f,
     };
+    let twin = s.twin && !matches!(detail, Detail::Far | Detail::Least);
+    // Far away twin tyres are one wide one.
+    let h = if s.twin && !twin { 0.5 * (2.0 * s.w + TWIN) } else { h };
     let far_away = matches!(detail, Detail::Far | Detail::Least);
     let n = if detail == Detail::Least {
         8
     } else {
-        step(26, 14, 12)
+        step(if s.rim == Rim::Alloy { 26 } else { 24 }, 14, 12)
     };
     // Tyre: from the outer bead over the tread to the inner bead.
-    let rim = 0.72 * r;
+    // Working wheels have taller tyres.
+    let low = if s.rim == Rim::Alloy { 1.0 } else { 0.86 };
+    let rim = 0.72 * r * low;
     let full: &[P2] = &[
         [rim, 0.80 * h],
         [lerp(rim, r, 0.45), h],
@@ -125,6 +152,21 @@ pub(super) fn wheel(b: &mut Shell, l: &Lay, r: f32, design: u32, detail: Detail)
         color: RUBBER,
         uv: Uv::Given,
     };
+    if s.rim != Rim::Alloy {
+        let v0 = b.pos.len();
+        turned(b, tyre, n, rubber, Some(&rows));
+        steel(b, s, h, n, design, detail);
+        if twin {
+            let d = 0.5 * (s.w + TWIN);
+            b.map_since(v0, |p| [p[0] + d, p[1], p[2]]);
+            let v1 = b.pos.len();
+            let look = Look { uv: Uv::Flat(at::PLAIN, 24.0), ..rubber };
+            turned(b, far, 14, look, None);
+            stub(b, [0.0; 2], 0.64 * r, [-0.6 * h, 0.35 * h], 8, trim("rim", BLACK));
+            b.map_since(v1, |p| [p[0] - d, p[1], p[2]]);
+        }
+        return;
+    }
     turned(b, tyre, n, rubber, Some(&rows));
 
     // Rim: lip and dish, open to the middle at the front.
@@ -233,4 +275,85 @@ pub(super) fn wheel(b: &mut Shell, l: &Lay, r: f32, design: u32, detail: Detail)
         }
         b.loft(&rings, metal("rim", ALLOY));
     }
+}
+
+/// A closed cylinder along x about `(y, z)`, from `x[0]` to `x[1]`.
+fn stub(b: &mut Shell, c: P2, rad: f32, x: P2, n: usize, look: Look) {
+    let ring = |x: f32| -> Vec<P3> {
+        (0..n)
+            .map(|i| {
+                let (s, k) = sincos(TAU * i as f32 / n as f32);
+                [x, c[0] + rad * k, c[1] + rad * s]
+            })
+            .collect()
+    };
+    b.loft(&[ring(x[0]), ring(x[1])], look);
+}
+
+/// The disc wheel inside a tyre: a dish, holes, a hub and its bolts; and the
+/// lugs of a farm tyre.
+fn steel(b: &mut Shell, s: Spec, h: f32, n: usize, design: u32, detail: Detail) {
+    // Inside the taller tyre; the lugs go by the wheel's own radius.
+    let (full, r) = (s.r, 0.86 * s.r);
+    let farm = s.rim == Rim::Farm;
+    let color = if farm { [0.62, 0.60, 0.53] } else { [0.42, 0.43, 0.45] };
+    let look = metal("rim", color);
+    let dark = trim("rim", BLACK);
+    let far_away = matches!(detail, Detail::Far | Detail::Least);
+    if far_away {
+        stub(b, [0.0; 2], 0.73 * r, [-0.6 * h, 0.45 * h], 8, metal("rim", color.map(|c| 0.72 * c)));
+        stub(b, [0.0; 2], 0.22 * r, [0.0, 0.66 * h], 5, look);
+        return;
+    }
+    let lip = 0.735 * r;
+    let dish = [[lip, 0.72 * h], [0.705 * r, 0.89 * h], [0.60 * r, 0.10 * h], [lip, -0.6 * h]];
+    turned(b, &dish, n, look, None);
+    let face = 0.16 * h;
+    stub(b, [0.0; 2], 0.63 * r, [-0.6 * h, face], n / 2 * 2, look);
+    let near = detail == Detail::Near;
+    let count = [8, 10, 6][design as usize % 3];
+    if !farm || design % 3 != 0 {
+        for i in 0..count {
+            let (sn, cs) = sincos(TAU * i as f32 / count as f32);
+            let at = [0.47 * r * cs, 0.47 * r * sn];
+            stub(b, at, 0.62 * r / count as f32, [-0.3 * h, face + 0.006 * r], if near { 6 } else { 5 }, dark);
+        }
+    }
+    stub(b, [0.0; 2], 0.20 * r, [-0.1 * h, 0.52 * h], if near { 12 } else { 8 }, look);
+    if !near {
+        return;
+    }
+    stub(b, [0.0; 2], 0.115 * r, [-0.2 * h, 0.74 * h], 10, metal("rim", STEEL));
+    for i in 0..8 {
+        let (sn, cs) = sincos(TAU * (i as f32 + 0.5) / 8.0);
+        stub(b, [0.27 * r * cs, 0.27 * r * sn], 0.024 * r, [0.0, face + 0.05 * r], 4, metal("rim", STEEL));
+    }
+    if !farm {
+        return;
+    }
+    // Lugs: bars from the middle of the tread out over the shoulder, those
+    // of the two sides half a step apart. A multiple of four, so the wheel
+    // reaches equally far up, down, forward and back.
+    const LUGS: usize = 16;
+    let v0 = b.pos.len();
+    let look = Look { uv: Uv::Flat(at::PLAIN, 24.0), ..trim("tyre", RUBBER) };
+    for side in [-1.0f32, 1.0] {
+        for i in 0..LUGS {
+            let a = TAU * (i as f32 + 0.25 * side) / LUGS as f32;
+            let ring = |x: f32, a: f32, top: f32| -> Vec<P3> {
+                [(-0.062, 0.90), (-0.042, top), (0.042, top), (0.062, 0.90)]
+                    .iter()
+                    .map(|&(da, k)| {
+                        let (sn, cs) = sincos(a + da);
+                        [side * x * h, full * k * cs, full * k * sn]
+                    })
+                    .collect()
+            };
+            // The middle leads: the tread is a row of arrows.
+            b.loft(&[ring(-0.06, a, 1.055), ring(0.62, a - 0.15, 1.05), ring(1.03, a - 0.21, 0.97)], look);
+        }
+    }
+    // The lugs carry the wheel: the whole tyre shrinks to its radius.
+    let most = b.pos[v0..].iter().map(|p| p[1]).fold(0.0, f32::max);
+    b.map_since(0, |p| [p[0], p[1] * full / most, p[2] * full / most]);
 }

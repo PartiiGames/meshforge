@@ -3299,7 +3299,7 @@ fence panels or pickets than the length can hold (`panels`, `pickets`).
 
 ### vehicle
 
-(since 0.7.0) Builds a whole car in one call: a shaped body with wheel arches, sunk
+(since 0.7.0) Builds a whole car, or by `style` another vehicle, in one call: a shaped body with wheel arches, sunk
 windows, lamps, bumpers, door lines and a blank number plate, and four
 wheels with tread and rims. It stands on y = 0, faces +z and has its left
 side at +x. It is five closed objects, so a game can turn the wheels:
@@ -3335,9 +3335,9 @@ it a second vehicle in the session is `vehicle2_...`.
 
 | Field | Default | |
 |---|---|---|
-| `style` | `"car"` | |
+| `style` | `"car"` | which vehicle, see below (since the version after 0.8.0; before, only `"car"`) |
 | `color` | by `seed`; 0 is red | a name (`"blue"`), `"#rrggbb"` or linear `[r,g,b]` |
-| `length` | 4.6 | metres, 0.05 to 100; width and height follow |
+| `length` | the style's | metres, 0.05 to 100; width and height follow |
 | `center` | `[0,0,0]` | middle of its place on the ground |
 | `wheel_size` | 1 | factor, 0.75 to 1.35 |
 | `cabin_height` | 1 | factor, 0.7 to 1.4 |
@@ -3346,16 +3346,31 @@ it a second vehicle in the session is `vehicle2_...`.
 | `roof_rack`, `spoiler`, `spare_wheel` | `false` | parts to add |
 | `far` | `false` | the version for a distance: at most a quarter of the triangles |
 
+| `style` | What it is | Length |
+|---|---|---|
+| `car` (or `sedan`) | a saloon with four doors | 4.6 |
+| `pickup` | four doors and an open bed | 5.4 |
+| `van` | a delivery van: glass in front, a sliding door, two rear doors | 5.2 |
+| `bus` | a city bus with its doors on the right | 10.4 |
+| `truck` | a short cab and a box on a frame; twin rear tyres, still one object a side | 7 |
+| `sports` | a low sports car with two doors | 4.4 |
+| `tractor` | a farm tractor with a cab, its rear wheels larger | 4 |
+
+Every style takes every field, has the same five objects and faces +z. The
+`spoiler` of van, bus, truck and tractor stands on the roof. A field for a
+part a style lacks does not exist: doors and beds do not open.
+
 Under 10,000 triangles with every part on. Four materials, `paint` (its
 colour is the vehicle's), `glass`, `trim` and `lights`, share two session
 images, `vehicle` (1024 px) and `vehicle_metal` (256 px). Faces are tagged
 by part (`new_tags`, which a `brief` reply keeps): `body`, `roof`, `glass`,
 `window_trim`, `headlights`, `taillights`, `reflectors`, `grille`, `plates`,
 `mirrors`, `handles`, `wipers`, `aerial`, `exhaust`, `axles`, `wheel_wells`,
-`underside`, `roof_rack`, `spoiler`, `spare_wheel`; on the wheels `tyre`,
-`rim`, `brake`.
+`underside`, `roof_rack`, `spoiler`, `spare_wheel`; in some styles also
+`bed`, `doors`, `sign`, `roof_units`, `box`, `frame`, `tank`, `engine`,
+`fenders`, `beacon`; on the wheels `tyre`, `rim`, `brake`.
 `meshforge make '{"kind":"vehicle","color":"blue"}'` (or `"kind":"car"`)
-writes the car and its far version: there `name` only names the files, and `far` is refused.
+writes the car and its far version, `'{"kind":"car","style":"truck"}'` a truck's: there `name` only names the files, and `far` is refused.
 
 ```json
 {"op":"vehicle","name":"car","color":"blue"}
@@ -3363,6 +3378,10 @@ writes the car and its far version: there `name` only names the files, and `far`
 
 ```json
 {"op":"vehicle","name":"taxi","color":"yellow","roof_rack":true,"wheel_size":1.1,"center":[3,0,0]}
+```
+
+```json
+{"op":"vehicle","style":"bus","color":"teal","center":[-4,0,0]}
 ```
 
 ### garment

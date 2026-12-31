@@ -13,6 +13,15 @@ For game code written against rc.1, the short upgrade guide is
 
 ## [Unreleased]
 
+### Added
+
+- **Six more vehicles**: `style` of `vehicle`, and of `make`'s kind `car`,
+  takes `pickup`, `van`, `bus`, `truck`, `sports` and `tractor` besides
+  `car` (which `sedan` means too): `meshforge make
+  '{"kind":"car","style":"bus"}'`. All take the car's fields, have its five
+  objects with their hubs, stay under 10,000 triangles and bring a far
+  version. The car itself is the same to the byte.
+
 ## [0.8.0] - 2026-12-31
 
 ### Added

@@ -6,7 +6,7 @@
 //! around each wheel a block of the side is replaced by quads that run from
 //! the arch to the block's edge. The mirror image makes the other half.
 
-use super::layout::{at, Lay, Rect};
+use super::layout::{at, Build, Lay, Rect};
 use super::shell::{lerp, poly, smooth, Look, Mat, Shell, Uv, P2, P3};
 
 pub(super) const WHITE: P3 = [1.0; 3];
@@ -35,28 +35,6 @@ pub(super) const fn trim(tag: &'static str, color: P3) -> Look {
     }
 }
 
-/// Rows: share of the height, and how far the skin lies inside the widest
-/// line on the side, at the nose and at the tail.
-///
-/// The side bulges a little over the sill, runs in, and comes out again
-/// under one crease (row 8) that passes over both arches, from the top of
-/// the headlight to the top of the tail light. Row 2 is the sill line low on
-/// the doors. At the tail, row 4 to 5 is
-/// the ledge on top of the bumper.
-const ROWS: [[f32; 4]; 12] = [
-    [0.0, 0.085, 0.13, 0.095],
-    [0.035, 0.038, 0.050, 0.030],
-    [0.19, 0.0, 0.0, 0.004],
-    [0.33, 0.022, 0.004, 0.0],
-    [0.50, 0.017, 0.016, 0.0],
-    [0.58, 0.015, 0.036, 0.046],
-    [0.74, 0.010, 0.054, 0.050],
-    [0.86, 0.006, 0.078, 0.050],
-    [0.90, 0.0, 0.090, 0.044],
-    [0.96, 0.042, 0.116, 0.056],
-    [0.985, 0.068, 0.142, 0.074],
-    [1.0, 0.100, 0.178, 0.115],
-];
 /// Row at the top of the wheel blocks.
 const TOP: usize = 8;
 /// Row of the sill line.
@@ -81,7 +59,7 @@ struct Cols {
     end: Vec<f32>,
     nose: usize,
     /// First and last column of the wheel blocks, front and rear.
-    wheel: [[usize; 2]; 2],
+    wheel: Vec<[usize; 2]>,
 }
 
 /// A quarter of a superellipse from `(0, l)` to `(w, 0)`: `n + 1` points
@@ -162,33 +140,46 @@ fn cols(l: &Lay) -> Cols {
         }
     };
     let (b, ax) = (l.block, l.s.axle);
-    let (zf, zr) = (ax[0] + b, ax[1] - b);
-    let mut plan: Vec<P2> = ends(l.width(zf), l.nose() - zf, 2.7, FAR_NOSE)
+    // Ends of the wheel blocks, and where nose and tail start to bend.
+    let (zf, zr) = (ax[0] + b, ax[l.s.arches - 1] - b);
+    let bend = |z: f32, end: f32| if (z - end).abs() > 0.04 { end } else { z };
+    let z0 = bend(zf, (l.nose() - l.s.bend[0]).max(zf));
+    let z1 = bend(zr, (l.s.tail + l.s.bend[1]).min(zr));
+    let mut plan: Vec<P2> = ends(l.width(z0), l.nose() - z0, l.s.blunt[0], FAR_NOSE)
         .into_iter()
-        .map(|p| [p[0], zf + p[1]])
+        .map(|p| [p[0], z0 + p[1]])
         .collect();
-    let mut wheel = [[0; 2]; 2];
+    let run = |plan: &mut Vec<P2>, a: f32, e: f32, n: usize| {
+        for i in 1..=n {
+            let z = lerp(a, e, i as f32 / n as f32);
+            plan.push([l.width(z), z]);
+        }
+    };
+    let straight = l.n(2, 1);
+    if z0 > zf {
+        run(&mut plan, z0, zf, straight);
+    }
+    let mut wheel = Vec::new();
     let (na, nd) = (l.n(8, 4), l.n(5, 2));
-    for w in 0..2 {
-        wheel[w][0] = plan.len() - 1;
+    for w in 0..l.s.arches {
+        let first = plan.len() - 1;
         for i in 1..=na {
             let z = ax[w] + b - 2.0 * b * i as f32 / na as f32;
             plan.push([l.width(z), z]);
         }
-        wheel[w][1] = plan.len() - 1;
-        if w == 0 {
-            let (z0, z1) = (ax[0] - b, ax[1] + b);
-            for i in 1..=nd {
-                let z = lerp(z0, z1, i as f32 / nd as f32);
-                plan.push([l.width(z), z]);
-            }
+        wheel.push([first, plan.len() - 1]);
+        if w + 1 < l.s.arches {
+            run(&mut plan, ax[0] - b, ax[1] + b, nd);
         }
     }
-    let tail: Vec<P2> = ends(l.width(zr), l.nose() + zr, 3.0, FAR_TAIL)
+    if z1 < zr {
+        run(&mut plan, zr, z1, straight);
+    }
+    let tail: Vec<P2> = ends(l.width(z1), z1 - l.s.tail, l.s.blunt[1], FAR_TAIL)
         .into_iter()
         .rev()
         .skip(1)
-        .map(|p| [p[0], zr - p[1]])
+        .map(|p| [p[0], z1 - p[1]])
         .collect();
     plan.extend(tail);
     let mut out = outs(&plan);
@@ -208,8 +199,8 @@ fn cols(l: &Lay) -> Cols {
 }
 
 /// Inset of the side at height share `v`.
-fn side_in(v: f32) -> f32 {
-    let p: Vec<P2> = ROWS.iter().map(|r| [r[0], r[1]]).collect();
+fn side_in(l: &Lay, v: f32) -> f32 {
+    let p: Vec<P2> = l.s.rows.iter().map(|r| [r[0], r[1]]).collect();
     poly(&p, v)
 }
 
@@ -354,9 +345,57 @@ pub(super) fn cap(
     }
 }
 
-/// The skin at column `i` of a row of [`ROWS`].
+/// The open bed behind the cab: the rim on top of its walls, the walls and
+/// the floor, from the column `at` of the deck's edge to the tail. Returns
+/// the edge of what is left of the deck in front of it.
+fn bed(b: &mut Shell, l: &Lay, ring: &[u32], across: usize, at: usize, deck: Look) -> Vec<u32> {
+    const WALL: f32 = 0.075;
+    let start = b.pos[ring[at] as usize];
+    // The deck's rear edge, middle to side; its last corner is the rim's.
+    let edge: Vec<u32> = (0..across)
+        .map(|i| {
+            let x = (start[0] - WALL) * i as f32 / (across - 1) as f32;
+            b.vert([x, start[1], start[2]])
+        })
+        .collect();
+    let rim = &ring[at..];
+    let plan: Vec<P2> = rim
+        .iter()
+        .map(|&v| b.pos[v as usize])
+        .map(|p| [p[0], p[2]])
+        .collect();
+    let out = outs(&plan);
+    // Over the wheels, with room for their arches.
+    let floor = l.arch_y + l.arch_r + 0.03;
+    let (mut inner, mut low) = (vec![edge[across - 1]], Vec::new());
+    for (k, &v) in rim.iter().enumerate().skip(1) {
+        let (p, o) = (b.pos[v as usize], out[k]);
+        inner.push(b.vert([(p[0] - o[0] * WALL).max(0.0), p[1], p[2] - o[1] * WALL]));
+    }
+    for &v in &inner {
+        let p = b.pos[v as usize];
+        low.push(b.vert([p[0], floor, p[2]]));
+    }
+    let liner = trim("bed", [0.030, 0.031, 0.034]);
+    let wall = paint("bed", Uv::Flat(at::PLAIN, 24.0));
+    for k in 0..rim.len() - 1 {
+        b.face(&[inner[k], rim[k], rim[k + 1], inner[k + 1]], deck);
+        b.face(&[low[k], inner[k], inner[k + 1], low[k + 1]], wall);
+    }
+    let mid = b.vert([0.0, floor, start[2]]);
+    let mut front = edge.clone();
+    front.extend([low[0], mid]);
+    b.face(&front, wall);
+    low.push(mid);
+    b.face(&low, liner);
+    let mut left = ring[..=at].to_vec();
+    left.extend(edge.iter().rev());
+    left
+}
+
+/// The skin at column `i` of a row of the style's.
 fn point(l: &Lay, c: &Cols, i: usize, row: usize) -> P3 {
-    let [v, ins @ ..] = ROWS[row];
+    let [v, ins @ ..] = l.s.rows[row];
     let n = c.plan.len();
     let tail = i > n / 2;
     // The openings of nose and tail narrow downwards.
@@ -372,7 +411,7 @@ fn point(l: &Lay, c: &Cols, i: usize, row: usize) -> P3 {
         // Nose and tail shrink towards their root: unlike a line moved
         // inwards, their corners never fold.
         let root = c.plan[if tail { n - 1 - c.nose } else { c.nose }];
-        let deep = l.nose() - root[1].abs();
+        let deep = if tail { root[1] - l.s.tail } else { l.nose() - root[1] };
         let e = if tail { ins[2] } else { ins[1] };
         (
             p[0] * (root[0] - ins[0]) / root[0],
@@ -409,7 +448,7 @@ pub(super) fn tub(b: &mut Shell, l: &Lay) -> Tub {
     let n = c.plan.len();
     let rear = n - 1 - c.nose;
     let far_rows: &[usize] = &[0, 2, 5, 7, 8, 11];
-    let all: Vec<usize> = (0..ROWS.len()).collect();
+    let all: Vec<usize> = (0..l.s.rows.len()).collect();
     let rows: &[usize] = if l.far { far_rows } else { &all };
     let top = rows.iter().position(|&r| r == TOP).unwrap_or(0);
 
@@ -417,7 +456,7 @@ pub(super) fn tub(b: &mut Shell, l: &Lay) -> Tub {
     let k = l.n(1, 0);
     // From the headlight's inner end to the tail light's, and the doors.
     let flank = c.nose - l.n(3, 2)..n - 1 - c.nose + 3 + k;
-    let doors = c.wheel[0][1]..c.wheel[1][0];
+    let doors = c.wheel[0][1]..c.wheel.get(1).map_or(rear, |w| w[0]);
     let group = |r: usize, i: usize| -> u8 {
         let block = i >= c.nose && i < n - 1 - c.nose;
         if !flank.contains(&i) {
@@ -492,7 +531,13 @@ pub(super) fn tub(b: &mut Shell, l: &Lay) -> Tub {
         let y = l.shoulder.at(z);
         y + (l.deck(x, z, w) - y) * smooth(-0.02, 0.30, e)
     };
-    cap(b, &ids[rows.len() - 1], across, height, hidden, deck_look);
+    let ring = &ids[rows.len() - 1];
+    if l.s.build == Build::Pickup {
+        let front = bed(b, l, ring, across, c.wheel[1][0], deck_look);
+        cap(b, &front, across, height, hidden, deck_look);
+    } else {
+        cap(b, ring, across, height, hidden, deck_look);
+    }
 
     // Underside: strips between the two sills; the wells cut in.
     let dark = trim("underside", BLACK);
@@ -553,7 +598,6 @@ pub(super) fn tub(b: &mut Shell, l: &Lay) -> Tub {
         b.face(&[v1, mids[k], mids[k + 1], w1], dark);
     }
     features(b, l, &c, &cell, rows);
-    let _ = rear;
     b.mirror_since(v0, f0);
     Tub { grid, nose: c.nose }
 }
@@ -592,8 +636,8 @@ fn features(b: &mut Shell, l: &Lay, c: &Cols, cell: &[Vec<usize>], rows: &[usize
                         t[0] + 2.0 + s * (t[2] - 4.0)
                     };
                     let y = |r_: usize| {
-                        let (a, e) = (ROWS[r[0]][0], ROWS[r[1]][0]);
-                        t[1] + 2.0 + (1.0 - (ROWS[r_][0] - a) / (e - a)) * (t[3] - 4.0)
+                        let (a, e) = (l.s.rows[r[0]][0], l.s.rows[r[1]][0]);
+                        t[1] + 2.0 + (1.0 - (l.s.rows[r_][0] - a) / (e - a)) * (t[3] - 4.0)
                     };
                     b.faces[f].px = vec![
                         [u(j), y(w[0])],
@@ -615,7 +659,10 @@ fn features(b: &mut Shell, l: &Lay, c: &Cols, cell: &[Vec<usize>], rows: &[usize
     let m = c.nose;
     let vent = given(Mat::Trim, "grille", [0.07, 0.07, 0.075]);
     // Grille and headlights stand side by side, right under the bonnet.
-    if l.far {
+    if l.s.mouth {
+        let mouth = pick(b, [2, 5], [0, m - l.n(2, 1)], Some(at::VENT));
+        b.recess(&mouth, 0.05, 0.016, vent, trim("grille", BLACK));
+    } else if l.far {
         // The intake below it is painted on, see `atlas`.
         let grille = pick(b, [5, 7], [0, m - 2], Some(at::VENT));
         b.recess(&grille, 0.045, 0.014, vent, trim("grille", CHROME));
@@ -630,7 +677,7 @@ fn features(b: &mut Shell, l: &Lay, c: &Cols, cell: &[Vec<usize>], rows: &[usize
     let head = pick(b, [5, 8], [m - l.n(3, 2), m], Some(at::HEAD));
     let lamp = given(Mat::Lights, "headlights", WHITE);
     b.recess(&head, l.n(26, 8) as f32 * 1e-3, 0.006, lamp, trim("headlights", GASKET));
-    let tail = pick(b, [5, 8], [n - 1 - m, n - 1 - m + l.n(4, 3)], Some(at::TAIL));
+    let tail = pick(b, [5, 8], [n - 1 - m, n - 1 - m + l.n(l.s.tail_cols[0], l.s.tail_cols[1])], Some(at::TAIL));
     let lamp = given(Mat::Lights, "taillights", WHITE);
     b.recess(&tail, l.n(19, 8) as f32 * 1e-3, 0.008, lamp, trim("taillights", BLACK));
 }
@@ -651,7 +698,7 @@ fn arch(b: &mut Shell, l: &Lay, w: usize, side: [usize; 2], ids: &[Vec<u32>], [s
     let a0 = libm::atan2f(half, y0 - yc);
     let skin = |z: f32, y: f32, flare: f32| -> P3 {
         let v = (y - l.sill(z)) / (l.shoulder.at(z) - l.sill(z));
-        [l.width(z) - side_in(v) + flare, y, z]
+        [l.width(z) - side_in(l, v) + flare, y, z]
     };
     // Rings: the arch's edge, its lip, where the lip runs out.
     let outs: &[f32] = if l.far { &[0.0] } else { &[0.0, 0.028, 0.062] };

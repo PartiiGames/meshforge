@@ -29,8 +29,9 @@ fn agent_hint() -> String {
     let assets = AssetKind::ALL.iter().map(|k| k.name());
     let kinds = assets.chain(KINDS.iter().map(|k| k.kind));
     format!(
-        "a recipe is {{\"kind\":\"barrel\"}} plus that kind's fields, or {{\"commands\":[...]}} for anything else; both take \"name\", \"budget\" and \"seed\". Kinds: {}",
-        kinds.collect::<Vec<_>>().join(", ")
+        "a recipe is {{\"kind\":\"barrel\"}} plus that kind's fields, or {{\"commands\":[...]}} for anything else; both take \"name\", \"budget\" and \"seed\". Kinds: {}. {}",
+        kinds.collect::<Vec<_>>().join(", "),
+        car_styles()
     )
 }
 
@@ -133,17 +134,23 @@ const fn alias(kind: &'static str, op: &'static str, sets: (&'static str, &'stat
 const KINDS: &[Kind] = &[
     of_op("vehicle"),
     of_op("animal"),
-    // The car is the only style so far; it stays what "car" means.
+    // A plain "car" is the saloon; its "style" may say another vehicle.
     alias("car", "vehicle", ("style", "car")),
     alias("dog", "animal", ("species", "dog")),
     alias("cat", "animal", ("species", "cat")),
     alias("fox", "animal", ("species", "fox")),
 ];
 
+/// What a car can be: whoever asks for a bus finds it here.
+fn car_styles() -> String {
+    let all = meshforge::ops::VehicleStyle::ALL.map(|s| s.name());
+    format!("A car's \"style\": {}", all.join(", "))
+}
+
 /// The kinds on offer besides the assets, for a hint.
 fn listed_kinds() -> String {
     let names: Vec<String> = KINDS.iter().map(|k| format!("\"{}\"", k.kind)).collect();
-    names.join(", ")
+    format!("{}. {}", names.join(", "), car_styles())
 }
 
 /// The command `kind` starts as, and its default budget.
@@ -629,8 +636,9 @@ fn parse_for(v: Value, agent: bool) -> CliResult<Recipe> {
             if let Some(c) = c.as_object_mut() {
                 o.remove("op");
                 o.remove("kind");
-                // {"kind":"dog","species":"cat"}
-                if let Some((k, _)) = o.iter().find(|(k, v)| c.get(*k).is_some_and(|x| x != *v)) {
+                // {"kind":"dog","species":"cat"}; a car's style is only where it starts.
+                let fixed = |k: &str, v: &Value| k != "style" && c.get(k).is_some_and(|x| x != v);
+                if let Some((k, _)) = o.iter().find(|(k, v)| fixed(k, v)) {
                     let mut e = bad(format!(
                         "kind \"{kind}\" already sets \"{k}\" to {}: leave \"{k}\" out",
                         c[k]
@@ -1696,8 +1704,8 @@ const COSTS: &[&str] = &["triangles", "file_size", "texture_size", "material_cou
 /// Whether another value of field `f` could make the command `c` pass the
 /// checks in `goal`. What cannot is not tried: every try builds the model.
 fn can_help(c: &Value, f: &schema::Field, goal: &[String]) -> bool {
-    // Another kind or species is another model, not a repair.
-    if ["seed", "kind", "species", "far"].contains(&f.name) {
+    // Another kind, species or style is another model, not a repair.
+    if ["seed", "kind", "species", "style", "far"].contains(&f.name) {
         return false;
     }
     if c["op"] == "animal" {
@@ -2243,6 +2251,16 @@ mod tests {
             r.commands,
             [json!({"op":"vehicle","style":"car","color":"red"})]
         );
+        // "car" is any of them that says so.
+        for kind in ["car", "vehicle"] {
+            let r = parse(json!({"kind":kind,"style":"bus"})).unwrap();
+            assert_eq!((&r.name[..], r.budget.triangles), (kind, 10_000));
+            assert_eq!(r.commands, [json!({"op":"vehicle","style":"bus"})]);
+        }
+        let mut r = parse(json!({"kind":"car","style":"spaceship"})).unwrap();
+        let e = assemble(&mut r).err().unwrap();
+        let says = format!("{} {:?} {:?}", e.message, e.hint, e.fields);
+        assert!(says.contains("pickup") && says.contains("tractor"), "{says}");
     }
 
     #[test]
@@ -2299,6 +2317,7 @@ mod tests {
                 .all(|k| hint.contains(&format!("\"{k}\""))),
             "{hint}"
         );
+        assert!(hint.contains("bus, truck") && agent_hint().contains("bus, truck"), "{hint}");
     }
 
     #[test]
@@ -3238,6 +3257,9 @@ mod tests {
         }
     }
 
+    /// The vehicles besides the car.
+    const STYLES: [&str; 6] = ["pickup", "van", "bus", "truck", "sports", "tractor"];
+
     /// A vehicle from end to end, at its defaults and at the ends of its
     /// sliders: every check passes, and both files have their wheels on
     /// nodes of their own at the hubs.
@@ -3259,6 +3281,17 @@ mod tests {
             parts(json!({"length":0.05})),
             parts(json!({"length":100})),
         ];
+        for style in STYLES {
+            cases.push(json!({"kind":"car","style":style}));
+            cases.push(parts(json!({"style":style,"seed":2})));
+            cases.push(parts(json!({"style":style,"seed":1,"length":0.05})));
+            cases.push(parts(json!({"style":style,"length":100})));
+            for (w, c, r) in [(0.75, 1.4, 2.5), (1.35, 0.7, 0.7)] {
+                cases.push(parts(
+                    json!({"style":style,"wheel_size":w,"cabin_height":c,"ride_height":r}),
+                ));
+            }
+        }
         for w in [0.75, 1.35] {
             for c in [0.7, 1.4] {
                 for r in [0.7, 2.5] {
@@ -4133,7 +4166,7 @@ mod tests {
                     .filter(|&i| !can_help(&c, f, &[ALL[i].to_string()]))
                     .collect();
                 // These make another model, not this one cheaper.
-                if ids.is_empty() || ["seed", "kind", "species", "far"].contains(&f.name) {
+                if ids.is_empty() || ["seed", "kind", "species", "style", "far"].contains(&f.name) {
                     continue;
                 }
                 let least = f.range.and_then(|r| r.min).map(|m| json!(m as u64));
@@ -4574,6 +4607,7 @@ mod tests {
             json!({"kind":"vehicle"}),
             json!({"kind":"vehicle","roof_rack":true,"spoiler":true,"spare_wheel":true}),
         ]);
+        cases.extend(STYLES.map(|s| json!({"kind":"car","style":s})));
         all_pass(&cases, |recipe, out| {
             let (_, m) = made(recipe.clone()).unwrap();
             let (outline, colour) = look_apart(&shots(&m.glb), &shots(&m.far_glb));

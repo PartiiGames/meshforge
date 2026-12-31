@@ -11,7 +11,7 @@ JSON-command modelling kernel. More: AGENTS.md; any op's fields:
 ## Fastest path
 
 1. Make: `meshforge make '{"kind":"barrel"}' -o out` (kinds: `asset`
-   below, `car` (`vehicle`), `dog`, `cat`, `fox` (`animal`); else `{"name":"lamp","commands":[...]}`): GLB, far version,
+   below, `car` (`vehicle`; its `style`: truck, bus, ...), `dog`, `cat`, `fox` (`animal`); else `{"name":"lamp","commands":[...]}`): GLB, far version,
    picture, check result. `make` makes the far version and writes the files
    by itself: no `far`, no `export_*` (an error) in a recipe.
 2. Look at the PNG. Wrong? Edit the recipe, redo.
@@ -31,8 +31,9 @@ nothing. `-o out.glb` exports. Look: `meshforge preview S.mfs -o v.png`
   a whole textured prop (`textures:false`: flat), closed parts on y = 0; size? [x,y,z] = its bbox, center?
   (base), rotate_deg?. Fields and part tags (`{"tag":"legs"}`):
   `meshforge ops asset`. `{"op":"asset","kind":"house","size":[6,5.5,5]}`
-- `vehicle` color? "red"|"#rrggbb", length?=4.6, wheel_size?, cabin_height?,
-  ride_height?, seed?, roof_rack?, spoiler?, spare_wheel?: a textured car
+- `vehicle` style?=car|pickup|van|bus|truck|sports|tractor, color?
+  "red"|"#rrggbb", length? (car 4.6), wheel_size?, cabin_height?,
+  ride_height?, seed?, roof_rack?, spoiler?, spare_wheel?: a textured one
   facing +Z: `body` and its children `wheel_front_left` ... with their
   origins at the hubs. `{"op":"vehicle","color":"blue"}`
 - `animal` species dog|cat|fox: a finished character (skin, coat

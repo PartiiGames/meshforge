@@ -2,9 +2,9 @@
 //! and the optional parts.
 
 use super::cabin::{Cabin, GLASS};
-use super::layout::{at, Lay};
+use super::layout::{at, Build, Lay};
 use super::shell::{add, cross, norm, Look, Mat, Shell, Uv, P3};
-use super::wheel::{wheel, Detail};
+use super::wheel::{wheel, Detail, Spec};
 use super::tub::{paint, trim, Tub, BLACK, CHROME, PLASTIC, WHITE};
 
 /// Middle of the lens patch in the atlas, pixels.
@@ -12,11 +12,11 @@ const LENS: [f32; 2] = [at::LENS[0] + 44.0, at::LENS[1] + 22.0];
 
 const REFLECTOR: P3 = [0.60, 0.012, 0.008];
 
-const X: P3 = [1.0, 0.0, 0.0];
-const Y: P3 = [0.0, 1.0, 0.0];
-const Z: P3 = [0.0, 0.0, 1.0];
+pub(super) const X: P3 = [1.0, 0.0, 0.0];
+pub(super) const Y: P3 = [0.0, 1.0, 0.0];
+pub(super) const Z: P3 = [0.0, 0.0, 1.0];
 
-fn chrome(tag: &'static str) -> Look {
+pub(super) fn chrome(tag: &'static str) -> Look {
     Look {
         mat: Mat::Trim,
         tag,
@@ -28,70 +28,12 @@ fn chrome(tag: &'static str) -> Look {
 pub(super) fn parts(b: &mut Shell, l: &Lay, t: &Tub, c: &Cabin) {
     let (v0, f0) = (b.pos.len(), b.faces.len());
     let s = &l.s;
-    // Mirrors: a foot that widens into the door, and a rounded pod.
-    let z = s.belt_z[1] - 0.42;
-    let w = l.width(z) - 0.06;
-    let y = l.shoulder.at(z);
-    if !l.far {
-        let foot = |x: f32, y: f32, hy: f32, hz: f32| -> Vec<P3> {
-            [[0.5, 1.0], [1.0, 0.0], [0.5, -1.0], [-0.5, -1.0], [-1.0, 0.0], [-0.5, 1.0]]
-                .iter()
-                .map(|q| [x, y + q[1] * hy, z + q[0] * hz])
-                .collect()
-        };
-        let rings = [
-            foot(w - 0.07, y - 0.005, 0.030, 0.085),
-            foot(w + 0.01, y + 0.035, 0.020, 0.055),
-            foot(w + 0.09, y + 0.080, 0.018, 0.034),
-        ];
-        b.loft(&rings, trim("mirrors", PLASTIC));
-    }
-    let ax = norm([1.0, 0.0, -0.16]);
-    let az = [0.16f32, 0.0, 1.0];
-    let az = norm(az);
-    let cm = [w + 0.115, y + 0.115, z + 0.005];
-    let pod = |u: f32, k: f32, m: f32| -> Vec<P3> {
-        // An egg-shaped section, blunt to the rear.
-        let h = [
-            [0.0, 1.0],
-            [0.55, 0.86],
-            [0.92, 0.45],
-            [0.92, -0.45],
-            [0.55, -0.86],
-            [0.0, -1.0],
-            [-0.55, -0.94],
-            [-0.64, -0.8],
-            [-0.64, 0.8],
-            [-0.55, 0.94],
-        ];
-        h.iter()
-            .map(|q| add(add(add(cm, ax, u), Y, q[1] * 0.066 * k), az, q[0] * 0.075 * m))
-            .collect()
-    };
-    let look = paint("mirrors", Uv::Flat(at::PLAIN, 24.0));
-    if l.far {
-        // Foot and pod in one: a drop that grows out of the door.
-        let ring = |u: f32, y: f32, k: f32| -> Vec<P3> {
-            [[0.0, 1.0], [0.9, 0.5], [0.9, -0.5], [0.0, -1.0], [-0.64, -0.75], [-0.64, 0.75]]
-                .iter()
-                .map(|q| add(add(add(cm, ax, u), Y, y + q[1] * 0.066 * k), az, q[0] * 0.075 * k))
-                .collect()
-        };
-        b.loft(&[ring(-0.23, -0.085, 0.30), ring(-0.085, 0.0, 1.0), ring(0.095, 0.0, 0.80)], look);
+    if matches!(s.build, Build::Bus | Build::Truck) {
+        super::extra::tall_mirror(b, l);
     } else {
-        let rings = [
-            pod(-0.100, 0.55, 0.60),
-            pod(-0.084, 0.86, 0.90),
-            pod(-0.045, 1.0, 1.0),
-            pod(0.035, 1.0, 0.95),
-            pod(0.080, 0.82, 0.76),
-            pod(0.100, 0.46, 0.42),
-        ];
-        b.loft(&rings, look);
+        door_mirror(b, l);
     }
     if !l.far {
-        let back = add(add(cm, az, -0.047), ax, -0.008);
-        b.block(back, [ax, Y, az], [0.074, 0.047, 0.005], 0.004, GLASS);
         // Door handles.
         for w in s.doors.windows(2) {
             let z = w[1] + 0.13;
@@ -107,31 +49,19 @@ pub(super) fn parts(b: &mut Shell, l: &Lay, t: &Tub, c: &Cabin) {
             b.loft(&ends, chrome("handles"));
         }
     }
-    // Axles: a beam from hub to hub and a post up into the body.
-    let hub = l.hub_y - l.lift;
     b.mirror_since(v0, f0);
 
     // On the middle plane.
-    let x1 = s.half - 0.62 * s.wheel_w;
-    for &z in &s.axle {
-        let path = [[-x1, hub, z], [x1, hub, z]];
-        b.rod(&path, 0.032, l.n(8, 4), Y, trim("axles", BLACK));
-        let top = l.s.floor + 0.08;
-        let (lo, hi) = (hub.min(top) - 0.02, hub.max(top) + 0.02);
-        b.cube(
-            [0.0, 0.5 * (lo + hi), z],
-            [0.09, 0.5 * (hi - lo), 0.05],
-            0.0,
-            trim("axles", BLACK),
-        );
-    }
+    axles(b, l);
     let plate = Look {
         mat: Mat::Trim,
         tag: "plates",
         color: WHITE,
         uv: Uv::Given,
     };
-    for rear in [false, true] {
+    // The cab of a truck has its box behind it.
+    let ends = if s.build == Build::Truck { 1 } else { 2 };
+    for rear in [false, true].into_iter().take(ends) {
         let row = match (l.far, rear) {
             (true, false) => 1.60,
             (true, true) => 2.45,
@@ -165,20 +95,29 @@ pub(super) fn parts(b: &mut Shell, l: &Lay, t: &Tub, c: &Cabin) {
     if l.far {
         return;
     }
-    // Exhaust tips and wipers, both sides.
+    // Exhaust tips and lenses, both sides.
     let (v0, f0) = (b.pos.len(), b.faces.len());
-    // Clear of the bumper above them.
-    let end = t.at(t.col_at(0.5, 2.0, true), 2.0).0[2];
-    let y = t.at(t.col_at(0.5, 1.0, true), 1.0).0[1] + 0.052;
-    let tip = |b: &mut Shell, z: f32, r: f32, look: Look| {
-        b.rod(&[[0.5, y, end + 0.15 + r], [0.5, y, z]], r, 10, Y, look);
-    };
-    tip(b, end - 0.030, 0.046, chrome("exhaust"));
-    tip(b, end - 0.0325, 0.036, trim("exhaust", BLACK));
-    // Reflectors in the bumper's dark strip.
-    let (p, n) = t.at(t.col_at(0.53, 3.3, true), 3.3);
-    let u = norm(cross(Y, n));
-    b.block(p, [u, cross(n, u), n], [0.115, 0.013, 0.007], 0.0, trim("reflectors", REFLECTOR));
+    if s.build == Build::Car {
+        // Clear of the bumper above them.
+        let end = t.at(t.col_at(0.5, 2.0, true), 2.0).0[2];
+        let y = t.at(t.col_at(0.5, 1.0, true), 1.0).0[1] + 0.052;
+        let tip = |b: &mut Shell, z: f32, r: f32, look: Look| {
+            b.rod(&[[0.5, y, end + 0.15 + r], [0.5, y, z]], r, 10, Y, look);
+        };
+        tip(b, end - 0.030, 0.046, chrome("exhaust"));
+        tip(b, end - 0.0325, 0.036, trim("exhaust", BLACK));
+        if s.mouth {
+            // Twin pipes.
+            let v0 = b.pos.len();
+            tip(b, end - 0.030, 0.046, chrome("exhaust"));
+            tip(b, end - 0.0325, 0.036, trim("exhaust", BLACK));
+            b.map_since(v0, |p| [p[0] - 0.115, p[1], p[2]]);
+        }
+        // Reflectors in the bumper's dark strip.
+        let (p, n) = t.at(t.col_at(0.53, 3.3, true), 3.3);
+        let u = norm(cross(Y, n));
+        b.block(p, [u, cross(n, u), n], [0.115, 0.013, 0.007], 0.0, trim("reflectors", REFLECTOR));
+    }
     // Two lenses in each headlight.
     let m = t.nose as f32 - 3.0;
     for (s, r) in [(0.27f32, 0.037f32), (0.57, 0.033)] {
@@ -216,6 +155,24 @@ pub(super) fn parts(b: &mut Shell, l: &Lay, t: &Tub, c: &Cabin) {
         }
     }
     b.mirror_since(v0, f0);
+    wipers(b, c);
+    if s.build != Build::Car {
+        return;
+    }
+    // Aerial: a small fin at the back of the roof.
+    let z = s.roof_z[0] + 0.32;
+    let y = l.roof() - 0.020;
+    let ring = |z: f32, w: f32, h: f32| -> Vec<P3> {
+        vec![[w, y - 0.02, z], [0.3 * w, y + h, z - 0.35 * h], [-0.3 * w, y + h, z - 0.35 * h], [-w, y - 0.02, z]]
+    };
+    b.loft(
+        &[ring(z + 0.08, 0.008, 0.0), ring(z, 0.022, 0.024), ring(z - 0.07, 0.016, 0.026)],
+        paint("aerial", Uv::Flat(at::PLAIN, 24.0)),
+    );
+}
+
+/// Two wipers along the foot of the windscreen.
+pub(super) fn wipers(b: &mut Shell, c: &Cabin) {
     let g = &c.grid;
     for (i, x) in [(0usize, 0.02f32), (1, -0.56)] {
         // Along the foot of the windscreen, just off the glass.
@@ -238,22 +195,100 @@ pub(super) fn parts(b: &mut Shell, l: &Lay, t: &Tub, c: &Cabin) {
         b.rod(&path, 0.007, 4, Y, trim("wipers", BLACK));
         let _ = i;
     }
-    // Aerial: a small fin at the back of the roof.
-    let z = s.roof_z[0] + 0.32;
-    let y = l.roof() - 0.020;
-    let ring = |z: f32, w: f32, h: f32| -> Vec<P3> {
-        vec![[w, y - 0.02, z], [0.3 * w, y + h, z - 0.35 * h], [-0.3 * w, y + h, z - 0.35 * h], [-w, y - 0.02, z]]
+}
+
+/// Door mirrors: a foot that widens into the door, and a rounded pod.
+fn door_mirror(b: &mut Shell, l: &Lay) {
+    let s = &l.s;
+    let z = s.belt_z[1] - 0.42;
+    let w = l.width(z) - 0.06;
+    let y = l.shoulder.at(z);
+    if !l.far {
+        let foot = |x: f32, y: f32, hy: f32, hz: f32| -> Vec<P3> {
+            [[0.5, 1.0], [1.0, 0.0], [0.5, -1.0], [-0.5, -1.0], [-1.0, 0.0], [-0.5, 1.0]]
+                .iter()
+                .map(|q| [x, y + q[1] * hy, z + q[0] * hz])
+                .collect()
+        };
+        let rings = [
+            foot(w - 0.07, y - 0.005, 0.030, 0.085),
+            foot(w + 0.01, y + 0.035, 0.020, 0.055),
+            foot(w + 0.09, y + 0.080, 0.018, 0.034),
+        ];
+        b.loft(&rings, trim("mirrors", PLASTIC));
+    }
+    let ax = norm([1.0, 0.0, -0.16]);
+    let az = [0.16f32, 0.0, 1.0];
+    let az = norm(az);
+    let cm = [w + 0.115, y + 0.115, z + 0.005];
+    let pod = |u: f32, k: f32, m: f32| -> Vec<P3> {
+        // An egg-shaped section, blunt to the rear.
+        let h = [
+            [0.0, 1.0],
+            [0.55, 0.86],
+            [0.92, 0.45],
+            [0.92, -0.45],
+            [0.55, -0.86],
+            [0.0, -1.0],
+            [-0.55, -0.94],
+            [-0.64, -0.8],
+            [-0.64, 0.8],
+            [-0.55, 0.94],
+        ];
+        h.iter()
+            .map(|q| add(add(add(cm, ax, u), Y, q[1] * 0.066 * k * s.mirror), az, q[0] * 0.075 * m))
+            .collect()
     };
-    b.loft(
-        &[ring(z + 0.08, 0.008, 0.0), ring(z, 0.022, 0.024), ring(z - 0.07, 0.016, 0.026)],
-        paint("aerial", Uv::Flat(at::PLAIN, 24.0)),
-    );
+    let look = paint("mirrors", Uv::Flat(at::PLAIN, 24.0));
+    if l.far {
+        // Foot and pod in one: a drop that grows out of the door.
+        let ring = |u: f32, y: f32, k: f32| -> Vec<P3> {
+            [[0.0, 1.0], [0.9, 0.5], [0.9, -0.5], [0.0, -1.0], [-0.64, -0.75], [-0.64, 0.75]]
+                .iter()
+                .map(|q| add(add(add(cm, ax, u), Y, y + q[1] * 0.066 * k * s.mirror), az, q[0] * 0.075 * k))
+                .collect()
+        };
+        b.loft(&[ring(-0.23, -0.085, 0.30), ring(-0.085, 0.0, 1.0), ring(0.095, 0.0, 0.80)], look);
+    } else {
+        let rings = [
+            pod(-0.100, 0.55, 0.60),
+            pod(-0.084, 0.86, 0.90),
+            pod(-0.045, 1.0, 1.0),
+            pod(0.035, 1.0, 0.95),
+            pod(0.080, 0.82, 0.76),
+            pod(0.100, 0.46, 0.42),
+        ];
+        b.loft(&rings, look);
+    }
+    if !l.far {
+        let back = add(add(cm, az, -0.047), ax, -0.008);
+        b.block(back, [ax, Y, az], [0.074, 0.047 * s.mirror, 0.005], 0.004, GLASS);
+    }
+}
+
+/// Axles: a beam from hub to hub and a post up into the body.
+pub(super) fn axles(b: &mut Shell, l: &Lay) {
+    let s = &l.s;
+    for (i, &z) in s.axle.iter().enumerate() {
+        let hub = l.hub(i);
+        let x1 = s.outer[i] - 0.62 * l.wheel_wide(i);
+        let path = [[-x1, hub, z], [x1, hub, z]];
+        b.rod(&path, 0.032, l.n(8, 4), Y, trim("axles", BLACK));
+        let top = s.post[i];
+        let (lo, hi) = (hub.min(top) - 0.02, hub.max(top) + 0.02);
+        b.cube(
+            [0.0, 0.5 * (lo + hi), z],
+            [0.09, 0.5 * (hi - lo), 0.05],
+            0.0,
+            trim("axles", BLACK),
+        );
+    }
 }
 
 /// Two rails along the roof on feet, and bars across.
 pub(super) fn rack(b: &mut Shell, l: &Lay) {
     let s = &l.s;
-    let roof = l.roof();
+    let roof = l.top();
     let x = s.roof_half - 0.14;
     let (z0, z1) = (s.roof_z[0] + 0.24, s.roof_z[1] - 0.22);
     let y = roof + 0.045;
@@ -269,11 +304,17 @@ pub(super) fn rack(b: &mut Shell, l: &Lay) {
     }
 }
 
-/// A wing over the boot's edge on two posts.
+/// A wing on two posts: over the boot's edge, or over the roof's of what
+/// has no boot.
 pub(super) fn spoiler(b: &mut Shell, l: &Lay) {
-    let z = 0.17 - l.nose();
-    let w = l.width(z) - 0.20;
-    let y = l.shoulder.at(z) + 0.17;
+    let mut z = 0.17 - l.nose();
+    let mut w = l.width(z) - 0.20;
+    let mut y = l.shoulder.at(z) + 0.17;
+    if !matches!(l.s.build, Build::Car | Build::Pickup) {
+        z = l.s.roof_z[0] + 0.16;
+        w = l.s.roof_half - 0.04;
+        y = l.top() + 0.13;
+    }
     let look = paint("spoiler", Uv::Flat(at::PLAIN, 24.0));
     let ring = |x: f32, y: f32, k: f32| -> Vec<P3> {
         [
@@ -308,8 +349,9 @@ pub(super) fn spare(b: &mut Shell, l: &Lay, design: u32, rack: bool) {
     let (v0, f0) = (b.pos.len(), b.faces.len());
     // The style's own size, whatever the road wheels: it must fit the roof.
     let detail = if l.far { Detail::Least } else { Detail::Mid };
-    wheel(b, l, l.s.wheel_r, design, detail);
-    let y = l.roof() + 0.5 * l.s.wheel_w + if rack { 0.06 } else { -0.012 };
+    let spec = Spec { r: l.s.wheel_r, w: l.s.wheel_w, rim: l.s.rim, twin: false };
+    wheel(b, spec, design, detail);
+    let y = l.top() + 0.5 * l.s.wheel_w + if rack { 0.06 } else { -0.012 };
     let z = 0.5 * (l.s.roof_z[0] + l.s.roof_z[1]);
     // The axle turns from +X to +Y.
     b.map_since(v0, |p| [-p[1], p[0] + y, p[2] + z]);
