@@ -312,7 +312,7 @@ fn without_the_copy_the_call_ends() {
     let hint = r["error"]["hint"].as_str().unwrap();
     assert!(hint.contains("--no-session-backup"), "{r}");
     assert_eq!(read(&f), was);
-    assert_eq!(names(&d), [long.clone()]);
+    assert_eq!(names(&d), [long.as_str()]);
     let (code, r) = run(&d, &long, &cube("x"), &["--no-session-backup"]);
     assert_eq!((code, &r["session_backup"]), (0, &Value::Null), "{r}");
     assert_eq!(parsed(&f)["version"], 2);

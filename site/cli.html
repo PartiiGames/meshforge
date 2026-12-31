@@ -260,8 +260,9 @@ call that only looks (<code>query</code>, <code>-o</code>) is not refused and re
 Linux and macOS two calls that save at the same moment wait for each other: a
 lock on the file (<code>flock</code>) that the system releases when a call ends, however it ends,
 and that is waited for at most two seconds or so. On Windows, and on a network
-drive without such locks, there is a gap: a file replaced in the moment between the
-last look at it and the rename, some microseconds, is still overwritten. An
+drive without such locks, calls that save at the very same moment can still
+overwrite each other: nothing holds the file between the last look at it and
+the rename. There the one call at a time is a must. An
 older meshforge or another program does not take part in this at all.</p>
 <p><strong>A copy for older versions.</strong> The first change to a file of 0.7.1 or older
 raises its format (below), and those versions cannot open it any more. So that call
