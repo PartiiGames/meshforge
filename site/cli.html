@@ -438,7 +438,7 @@ meshforge make - -o DIR --agent     # for a tool that passes on an AI agent's re
 command with its fields, <code>{"kind":"tree","seed":7,"size":[3,4,3]}</code>; <code>car</code>
 or <code>vehicle</code>, with the fields of the <code>vehicle</code> command, <code>{"kind":"car","color":"blue"}</code>; <code>dog</code>, <code>cat</code>, <code>fox</code>,
 or <code>animal</code> with a <code>species</code>, with the fields of the <code>animal</code> command,
-<code>{"kind":"dog","leg_length":0.3}</code> (cars and animals since 0.7.0, <code>cat</code> and <code>fox</code> by name since 0.8.0); or any commands, <code>{"commands":[...]}</code>. All take three optional keys:</p>
+<code>{"kind":"dog","leg_length":0.3}</code> (cars and animals since 0.7.0; it took <code>cat</code> and <code>fox</code> too, but lists them only since 0.8.0); or any commands, <code>{"commands":[...]}</code>. All take three optional keys:</p>
 <ul>
 <li><code>name</code>: the file name (letters, digits, <code>-</code>, <code>_</code>; others become <code>_</code>).
 Default: the kind, or <code>model</code>. A name with no letter a-z or digit, or
