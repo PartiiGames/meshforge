@@ -26,23 +26,23 @@ For game code written against rc.1, the short upgrade guide is
 ### Fixed
 
 - Two `apply` calls on one session file at the same time: the one that saved
-  last dropped what the other had saved, without a word. Now they take turns.
-  A call waits up to 30 seconds for its turn; if another is still working
+  last dropped what the other had saved, without a word. On Linux and macOS
+  they now take turns. A call waits up to 30 seconds for its turn; if another is still working
   then, it ends with the error `session_busy` and has done nothing. One that
   finds the file changed after all ends with `session_changed` and saves
   nothing. `--no-session-lock` is for callers who lock the session file
-  themselves (docs/cli.md, "Session files").
-- The temporary file of a session save has a name nobody has, and is on the
-  disk before it takes the session's place. A file left behind by a call that
-  was killed is never written to.
+  themselves. On Windows there are no turns, only that last check: send one
+  call per file at a time (docs/cli.md, "Session files").
+- The temporary file of a session save has a name nobody has. A file left
+  behind by a call that was killed is never written to.
 - A session file keeps its mode when it is saved (Unix), and its owner and
   group where the caller may set them. One that somebody had made private
   (0600) used to become a file with the default mode, usually readable by
   everyone. The copy (`.v1.bak`) is as private as the session. New files get the
   default mode as before.
 - Every error of `apply --session` has `session_saved`, also one that ends the
-  call before the session is opened. Memory refused while a file is read
-  gives `too_much_work`, not `io`.
+  call before the session is opened (a wrong command line aside). Memory refused
+  while a file is read gives `too_much_work`, not `io`.
 
 ### Changed
 

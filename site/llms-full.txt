@@ -380,7 +380,8 @@ A call that is ended by a bug in meshforge replies in the same form (code
 (`ulimit -v`, a container that says no; code `too_much_work`) or aborted. Such
 a call may have written files by then, and the one it was writing may be
 incomplete; the hint says so. The session file is saved last and replaced in
-one step: with `--session` every error reply has `session_saved`, and after `false` the
+one step: with `--session` every error reply has `session_saved` (unless the command line
+itself is wrong, exit code 2: then nothing has run), and after `false` the
 file is what it was before the call. (Two ends have no reply: a process that
 the system kills outright, and one whose main thread has no room left for its
 stack, which ends with SIGSEGV. So a tool should treat an empty stdout as a
@@ -550,10 +551,14 @@ overwrite each other. Send one call per file at a time there.
 On a network drive it depends on the drive. NFS gives the lock only for a file you may write.
 A Windows share (SMB) that would keep the call out of its own file, and any drive without locks,
 leave only the check, and two calls that save at the very same moment can still
-overwrite each other: send one call per file at a time there. We have not tested
+overwrite each other: send one call per file at a time there. The same goes for two calls that
+make the same new file on a drive without hard links (FAT, some network drives). We have not tested
 network drives.
 
-On Linux and macOS a saved file keeps its mode (0600 stays 0600), and the copy below gets it too.
+On Linux and macOS a saved file keeps its mode (0600 stays 0600), and its owner
+and group if you may set them; otherwise it is yours, and your group may do only what
+everyone may. The copy below gets the same. Access lists (ACLs) are not kept, so with
+one the file's group may come to more than it had.
 
 **A copy for older versions.** The first change to a file of 0.7.1 or older
 raises its format (below), and those versions cannot open it any more. So that call

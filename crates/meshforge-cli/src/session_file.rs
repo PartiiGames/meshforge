@@ -386,13 +386,10 @@ impl SessionFile {
                         _ => cannot(e),
                     }
                 })?;
-            // On the disk before it takes the place of what is there.
-            let r = (f.write_all(text.as_bytes()).and_then(|()| f.sync_all()))
-                .map_err(cannot)
-                .and_then(|()| {
-                    drop(f); // (Windows renames no open file.)
-                    self.replace(&tmp, version, keep)
-                });
+            let r = f.write_all(text.as_bytes()).map_err(cannot).and_then(|()| {
+                drop(f); // (Windows renames no open file.)
+                self.replace(&tmp, version, keep)
+            });
             if r.is_err() {
                 let _ = fs::remove_file(&tmp);
             }
@@ -517,6 +514,7 @@ mod turns {
             fn flock(fd: i32, how: i32) -> i32;
         }
         const EXCLUSIVE_NOW: i32 = 2 | 4;
+        const NOT_FOR_WRITING: i32 = 9; // EBADF
 
         pub fn turn(path: &str) -> Option<Turn> {
             turn_if(path, |path| File::open(path)?.read(&mut [0]))
@@ -529,20 +527,30 @@ mod turns {
                 Err(e) if e.kind() == ErrorKind::NotFound => return Some(Turn::NoFile),
                 _ => return Some(Turn::NoLocks),
             }
-            // NFS locks only what may be written. A file that may not is
-            // still replaced by a save: then for reading.
-            let open = File::options().read(true).write(true).open(path);
-            let f = match open.or_else(|_| File::open(path)) {
-                Ok(f) => f,
-                // (Gone just now: look again.)
-                Err(e) if e.kind() == ErrorKind::NotFound => return None,
-                Err(_) => return Some(Turn::NoLocks),
+            let lock = |f: File| {
+                // SAFETY: takes two numbers; the file is open.
+                match unsafe { flock(f.as_raw_fd(), EXCLUSIVE_NOW) } {
+                    0 => Ok(f),
+                    _ => Err(Error::last_os_error()),
+                }
             };
-            // SAFETY: takes two numbers; the file is open.
-            if unsafe { flock(f.as_raw_fd(), EXCLUSIVE_NOW) } != 0 {
-                let held = Error::last_os_error().kind() == ErrorKind::WouldBlock;
-                return (!held).then_some(Turn::NoLocks);
-            }
+            // Only for reading: who watches the file would hear of every look
+            // at one open for writing. But NFS locks no other.
+            let f = File::open(path).and_then(lock).or_else(|e| {
+                if e.raw_os_error() != Some(NOT_FOR_WRITING) {
+                    return Err(e);
+                }
+                (File::options().read(true).write(true).open(path)).and_then(lock)
+            });
+            let f = match f {
+                Ok(f) => f,
+                Err(e) => {
+                    // (Gone just now, or a signal came: look again.)
+                    use ErrorKind::{Interrupted, NotFound, WouldBlock};
+                    let again = matches!(e.kind(), WouldBlock | NotFound | Interrupted);
+                    return (!again).then_some(Turn::NoLocks);
+                }
+            };
             // The holder before put another file in its place: that one is to
             // be locked.
             let id = |m: Result<_>| m.ok().map(|m| super::super::identity(&m).2);
@@ -601,7 +609,7 @@ fn back_up(path: &str, version: u64, now: &mut File, content: (u64, u64)) -> Cli
     let mut write = |mut f: File| {
         now.rewind()?;
         pieces(now, &mut |piece| f.write_all(piece))?;
-        f.sync_all()
+        synced(f.sync_all())
     };
     let same = |name: &str| File::open(name).and_then(stamp).is_ok_and(|s| s == content);
     let made = new_file(&format!("{path}.v{version}.bak.tmp"), Some(path)).and_then(|(tmp, f)| {
@@ -641,6 +649,22 @@ fn back_up(path: &str, version: u64, now: &mut File, content: (u64, u64)) -> Cli
     })
 }
 
+/// A drive that cannot do it (`F_FULLFSYNC` on a Windows share) is no reason
+/// to end the call; one that is full or broken is.
+fn synced(r: std::io::Result<()>) -> std::io::Result<()> {
+    let cannot: &[i32] = if cfg!(target_os = "macos") {
+        &[45] // ENOTSUP
+    } else if cfg!(target_os = "linux") {
+        &[22, 38, 95] // EINVAL, ENOSYS, EOPNOTSUPP
+    } else {
+        &[]
+    };
+    r.or_else(|e| match e.raw_os_error() {
+        Some(n) if cannot.contains(&n) => Ok(()),
+        _ => Err(e),
+    })
+}
+
 /// Makes a file that is not there, whatever the name: a file left behind by
 /// a call that was killed can be a second name of the session itself.
 fn new_file(start: &str, like: Option<&str>) -> std::io::Result<(String, File)> {
@@ -648,18 +672,15 @@ fn new_file(start: &str, like: Option<&str>) -> std::io::Result<(String, File)> 
     #[cfg(not(target_os = "wasi"))]
     let id = std::process::id();
     #[cfg(target_os = "wasi")]
-    let id = 0; // (it has no processes)
-    new_file_from(start, id, clock.map_or(0, |d| d.subsec_nanos()), like)
+    let id = 0_u32; // (it has no processes)
+    let clock = clock.map_or(0, |d| d.subsec_nanos());
+    new_file_from(start, clock ^ id.wrapping_mul(0x9e37_79b1), like)
 }
 
-fn new_file_from(
-    start: &str,
-    id: u32,
-    count: u32,
-    like: Option<&str>,
-) -> std::io::Result<(String, File)> {
-    for i in 0..=u32::MAX {
-        let name = format!("{start}{id}-{:08x}", count.wrapping_add(i));
+fn new_file_from(start: &str, count: u32, like: Option<&str>) -> std::io::Result<(String, File)> {
+    // (Names no longer than those of 0.8.0.)
+    for i in 0..=0xfff_ffff {
+        let name = format!("{start}{:07x}", count.wrapping_add(i) & 0xfff_ffff);
         match create_new(&name, like) {
             Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
             r => return r.map(|f| (name, f)),
@@ -675,17 +696,18 @@ fn create_new(name: &str, like: Option<&str>) -> std::io::Result<File> {
     o.write(true).create_new(true);
     #[cfg(unix)]
     if let Some(like) = like {
-        use std::os::unix::fs::{fchown, MetadataExt, OpenOptionsExt};
+        use std::os::unix::fs::{fchown, MetadataExt, OpenOptionsExt, PermissionsExt};
         let m = fs::metadata(like)?;
         let f = o.mode(0o600).open(name)?;
         // Its owner must not lose it when root saves it, nor a group it is
-        // shared with. (What cannot be set stays: then it is ours alone.)
+        // shared with. (What cannot be set stays as it is.)
         let same = f.metadata()?;
         if (same.uid(), same.gid()) != (m.uid(), m.gid()) {
             let _ = fchown(&f, Some(m.uid()), Some(m.gid()))
                 .or_else(|_| fchown(&f, None, Some(m.gid())));
         }
-        let _ = f.set_permissions(m.permissions());
+        let mode = mode_for(m.mode(), f.metadata()?.gid() == m.gid());
+        let _ = f.set_permissions(PermissionsExt::from_mode(mode));
         return Ok(f);
     }
     #[cfg(not(unix))]
@@ -693,9 +715,58 @@ fn create_new(name: &str, like: Option<&str>) -> std::io::Result<File> {
     o.open(name)
 }
 
+/// The mode for a file in the place of one with `mode`. If it has not its
+/// group, the group it has may do what everyone may.
+#[cfg(unix)]
+fn mode_for(mode: u32, same_group: bool) -> u32 {
+    let group = if same_group {
+        0o070
+    } else {
+        (mode & 0o007) << 3
+    };
+    mode & (0o707 | group)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn another_group_gets_no_more_than_everyone() {
+        for (mode, same, other) in [
+            (0o100_640, 0o640, 0o600),
+            (0o664, 0o664, 0o644),
+            (0o666, 0o666, 0o666),
+            (0o604, 0o604, 0o604),
+            (0o647, 0o647, 0o647),
+            (0o653, 0o653, 0o613),
+            (0o7770, 0o770, 0o700),
+        ] {
+            assert_eq!(mode_for(mode, true), same, "{mode:o}");
+            assert_eq!(mode_for(mode, false), other, "{mode:o}");
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_drive_that_cannot_sync_is_no_error_and_a_full_one_is() {
+        let sync = |n| synced(Err(std::io::Error::from_raw_os_error(n)));
+        let mac = cfg!(target_os = "macos");
+        let (cannot, full) = if mac {
+            (&[45][..], 69)
+        } else {
+            (&[22, 38, 95][..], 122)
+        };
+        for &n in cannot {
+            assert!(sync(n).is_ok(), "{n}");
+        }
+        // EIO, ENOSPC, EDQUOT.
+        for n in [5, 28, full] {
+            assert_eq!(sync(n).unwrap_err().raw_os_error(), Some(n));
+        }
+        assert!(synced(Ok(())).is_ok());
+    }
 
     #[test]
     fn a_name_that_is_taken_is_not_used() {
@@ -703,13 +774,13 @@ mod tests {
         fs::create_dir_all(&d).unwrap();
         let start = d.join("a.mfs.tmp");
         let start = start.to_str().unwrap();
-        for i in [0xffff_ffffu32, 0] {
-            fs::write(format!("{start}1-{i:08x}"), "mine").unwrap();
+        for i in ["fffffff", "0000000"] {
+            fs::write(format!("{start}{i}"), "mine").unwrap();
         }
-        let (name, _) = new_file_from(start, 1, u32::MAX, None).unwrap();
-        assert_eq!(name, format!("{start}1-00000001"));
-        for i in [0xffff_ffffu32, 0] {
-            assert_eq!(fs::read(format!("{start}1-{i:08x}")).unwrap(), b"mine");
+        let (name, _) = new_file_from(start, u32::MAX, None).unwrap();
+        assert_eq!(name, format!("{start}0000001"));
+        for i in ["fffffff", "0000000"] {
+            assert_eq!(fs::read(format!("{start}{i}")).unwrap(), b"mine");
         }
         let _ = fs::remove_dir_all(&d);
     }

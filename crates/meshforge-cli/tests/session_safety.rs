@@ -498,8 +498,8 @@ fn without_the_copy_the_call_ends() {
     let (d, short) = room("cannot");
     let was = read(&short);
     // The session's temporary file has room for its name (255 bytes; it adds
-    // 14 to 20), the copy's has not (7 more).
-    let long = format!("{}.mfs", "r".repeat(231));
+    // 11), the copy's has not (7 more).
+    let long = format!("{}.mfs", "r".repeat(239));
     let f = d.join(&long);
     std::fs::rename(&short, &f).unwrap();
     let (code, r) = run(&d, &long, &cube("x"), &[]);
