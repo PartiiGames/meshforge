@@ -19,7 +19,7 @@ For game code written against rc.1, the short upgrade guide is
   change, which raises it to a format those versions cannot open:
   `FILE.mfs.v1.bak`, named in the reply as `session_backup`. If the copy
   cannot be made, the call ends and the session is untouched;
-  `--no-session-backup` saves without it.
+  `--no-session-backup` saves without it. The copy has the session's file mode.
 - `session_format` in `info` and in the reply to a `query` without an
   `object`: the format of the `--session` file.
 
@@ -27,9 +27,17 @@ For game code written against rc.1, the short upgrade guide is
 
 - Two `apply` calls on one session file at the same time: the one that saved
   last dropped what the other had saved, without a word. Now they take turns.
-  A call waits up to 10 seconds for its turn, and one that finds the file
-  changed after all ends with the error `session_changed` and saves nothing
-  (docs/cli.md, "Session files").
+  A call waits up to 30 seconds for its turn; if another is still working
+  then, it ends with the error `session_busy` and has done nothing. One that
+  finds the file changed after all ends with `session_changed` and saves
+  nothing. `--no-session-lock` is for callers who lock the session file
+  themselves (docs/cli.md, "Session files").
+- The temporary file of a session save has a name nobody has, and is on the
+  disk before it takes the session's place. A file left behind by a call that
+  was killed is never written to.
+- Every error of `apply --session` has `session_saved`, also one that ends the
+  call before the session is opened. Memory refused while a file is read
+  gives `too_much_work`, not `io`.
 
 ### Changed
 

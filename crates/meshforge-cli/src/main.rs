@@ -126,6 +126,10 @@ ids, selections and undo history between calls (a GLB round trip triangulates).
         /// file to a format that older versions of meshforge cannot open.
         #[arg(long, requires = "session")]
         no_session_backup: bool,
+        /// Do not wait for other calls on this session file, nor make them wait.
+        /// For callers who hold a lock (flock) on it themselves.
+        #[arg(long, requires = "session")]
+        no_session_lock: bool,
         /// Apply in memory and report counts/bbox, but write nothing (no -o, no export paths, no session save).
         #[arg(long)]
         dry_run: bool,
@@ -919,6 +923,7 @@ fn dispatch(cmd: Cmd) -> CliResult<(Out, u8)> {
             exprs,
             session,
             no_session_backup,
+            no_session_lock,
             dry_run,
             inputs,
             out,
@@ -938,6 +943,7 @@ fn dispatch(cmd: Cmd) -> CliResult<(Out, u8)> {
             exprs,
             session,
             session_backup: !no_session_backup,
+            session_lock: !no_session_lock,
             dry_run,
             max_faces,
             max_total_faces,

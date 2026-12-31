@@ -104,15 +104,14 @@ fn calls_at_the_same_moment_are_saved_or_say_so() {
 mod at_once {
     use super::*;
     use std::fs::File;
-    use std::io::{ErrorKind, Read};
+    use std::io::{ErrorKind, Read, Write};
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::OpenOptionsExt;
     use std::process::Child;
     use std::time::{Duration, Instant};
 
-    /// How long a call waits for its turn, and for the moment to save.
-    const TURN: Duration = Duration::from_secs(10);
-    const SAVE: Duration = Duration::from_secs(2);
+    /// How long a call waits for its turn.
+    const TURN: Duration = Duration::from_secs(30);
 
     /// A call that works for as long as we like: it writes its GLB to a pipe.
     /// It has opened its session when the first bytes come, and saves it only
@@ -226,40 +225,192 @@ mod at_once {
         }
     }
 
-    /// A call that takes longer than others wait: they go on, and it is the
-    /// long one that says it saved nothing. Four of them give up at the same
-    /// moment and still lose nothing.
-    #[test]
-    fn a_long_call_holds_others_up_for_so_long_and_no_longer() {
-        let d = tmpdir("long");
-        assert_eq!(run(&d, "room.mfs", &cube("old"), &[]).0, 0);
-        let long = Slow::start(&d, "room.mfs", &ball("long"));
+    /// Four calls that do not get their turn: each says so, and does nothing.
+    fn four_are_busy(d: &Path) {
         let t = Instant::now();
         let calls = [0, 1, 2, 3].map(|n| {
             let cmd = cube(&format!("new{n}"));
-            apply(&d, "room.mfs", &cmd, &[]).spawn().unwrap()
+            let more = ["-o", "never.glb"];
+            apply(d, "room.mfs", &cmd, &more).spawn().unwrap()
         });
-        let mut want = vec!["old".to_string()];
-        for (n, c) in calls.into_iter().enumerate() {
+        for c in calls {
             let (code, r) = ended(c);
-            if code == 0 {
-                want.push(format!("new{n}"));
-            } else {
-                assert_eq!(r["error"]["code"], "session_changed", "{r}");
-            }
+            assert_eq!((code, &r["session_saved"]), (1, &json!(false)), "{r}");
+            assert_eq!(r["error"]["code"], "session_busy", "{r}");
+            let hint = r["error"]["hint"].as_str().unwrap();
+            assert!(hint.contains("try again") && hint.contains("--no-session-lock"));
         }
-        assert!(
-            t.elapsed() > TURN && t.elapsed() < 3 * TURN,
-            "{:?}",
-            t.elapsed()
-        );
-        assert!(want.len() > 1);
-        assert_eq!(long.end().1["error"]["code"], "session_changed");
-        let mut now = made(&d.join("room.mfs"));
-        now[1..].sort();
-        assert_eq!(now, want);
+        let t = t.elapsed();
+        assert!(t >= TURN && t < 2 * TURN, "{t:?}");
+        assert!(!d.join("never.glb").exists());
+    }
+
+    /// A call that takes longer than others wait keeps its work: they are
+    /// the ones to try again.
+    #[test]
+    fn a_long_call_saves_and_the_others_try_again() {
+        let d = tmpdir("long");
+        assert_eq!(run(&d, "room.mfs", &cube("old"), &[]).0, 0);
+        let long = Slow::start(&d, "room.mfs", &ball("long"));
+        let was = read(&d.join("room.mfs"));
+        four_are_busy(&d);
+        assert_eq!(read(&d.join("room.mfs")), was);
+        let (code, r) = long.end();
+        assert_eq!(code, 0, "{r}");
+        assert_eq!(run(&d, "room.mfs", &cube("again"), &[]).0, 0);
+        assert_eq!(made(&d.join("room.mfs")), ["old", "long", "again"]);
         assert_eq!(names(&d), ["room.mfs"]);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The same if it is stopped: when it goes on, nothing is lost.
+    #[test]
+    fn a_stopped_call_loses_nothing_when_it_goes_on() {
+        let d = tmpdir("stopped");
+        assert_eq!(run(&d, "room.mfs", &cube("old"), &[]).0, 0);
+        let long = Slow::start(&d, "room.mfs", &ball("long"));
+        let pid = long.call.id().to_string();
+        let kill = |how| {
+            let s = Command::new("kill").args([how, &pid]).status().unwrap();
+            assert!(s.success());
+        };
+        kill("-STOP");
+        four_are_busy(&d);
+        kill("-CONT");
+        let (code, r) = long.end();
+        assert_eq!(code, 0, "{r}");
+        assert_eq!(made(&d.join("room.mfs")), ["old", "long"]);
+        // One that is killed gives its turn back.
+        let long = Slow::start(&d, "room.mfs", &ball("killed"));
+        let pid = long.call.id().to_string();
+        let s = Command::new("kill").args(["-KILL", &pid]).status().unwrap();
+        assert!(s.success());
+        let t = Instant::now();
+        assert_eq!(run(&d, "room.mfs", &cube("next"), &[]).0, 0);
+        assert!(t.elapsed() < TURN);
+        assert_eq!(made(&d.join("room.mfs")), ["old", "long", "next"]);
+        assert_eq!(ended(long.call).0, -1);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// `flock crate.mfs meshforge ...` would wait for its own caller; a lock
+    /// on the folder is none of ours.
+    #[test]
+    #[allow(unsafe_code)]
+    fn callers_with_a_lock_of_their_own_say_so() {
+        unsafe extern "C" {
+            fn flock(fd: i32, how: i32) -> i32;
+        }
+        let d = tmpdir("held");
+        assert_eq!(run(&d, "room.mfs", &cube("old"), &[]).0, 0);
+        let hold = |path: &Path| {
+            let f = File::open(path).unwrap();
+            // SAFETY: takes two numbers; the file is open.
+            assert_eq!(unsafe { flock(f.as_raw_fd(), 2) }, 0);
+            f
+        };
+        let t = Instant::now();
+        let folder = hold(&d);
+        assert_eq!(run(&d, "room.mfs", &cube("a"), &[]).0, 0);
+        drop(folder);
+        let _file = hold(&d.join("room.mfs"));
+        let (code, r) = run(&d, "room.mfs", &cube("b"), &["--no-session-lock"]);
+        assert_eq!(code, 0, "{r}");
+        assert!(t.elapsed() < TURN);
+        assert_eq!(made(&d.join("room.mfs")), ["old", "a", "b"]);
+        let _file = hold(&d.join("room.mfs"));
+        four_are_busy(&d);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Without turns the check at the save is left: the later one says that
+    /// it saved nothing.
+    #[test]
+    fn a_call_that_takes_no_turns_is_still_checked() {
+        let d = tmpdir("unlocked");
+        assert_eq!(run(&d, "room.mfs", &cube("old"), &[]).0, 0);
+        let long = Slow::start(&d, "room.mfs", &ball("long"));
+        let (code, r) = run(&d, "room.mfs", &cube("quick"), &["--no-session-lock"]);
+        assert_eq!(code, 0, "{r}");
+        let (code, r) = long.end();
+        assert_eq!((code, &r["session_saved"]), (1, &json!(false)), "{r}");
+        assert_eq!(r["error"]["code"], "session_changed", "{r}");
+        assert_eq!(made(&d.join("room.mfs")), ["old", "quick"]);
+        assert_eq!(names(&d), ["room.mfs"]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// What a call that was killed between two steps leaves behind can be a
+    /// second name of the session, and a later call can have the same number.
+    #[test]
+    fn a_file_left_behind_is_never_written() {
+        let (d, f) = room("left");
+        let was = read(&f);
+        let from_stdin = ["apply", "-", "--session", "room.mfs"];
+        let mut c = Command::new(BIN)
+            .current_dir(&d)
+            .args(from_stdin)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // It waits for its commands: time to plant them under its number.
+        let left = ["tmp", "v1.bak.tmp"].map(|x| d.join(format!("room.mfs.{x}{}", c.id())));
+        for l in &left {
+            std::fs::hard_link(&f, l).unwrap();
+        }
+        let cmd = cube("x").to_string();
+        c.stdin.take().unwrap().write_all(cmd.as_bytes()).unwrap();
+        let (code, r) = ended(c);
+        for l in &left {
+            assert!(read(l) == was, "{} was written: {r}", l.display());
+        }
+        assert_eq!((code, &r["session_backup"]), (0, &json!("room.mfs.v1.bak")));
+        assert_eq!(read(&d.join("room.mfs.v1.bak")), was);
+        assert!(made(&f).contains(&"x".to_string()));
+        assert_eq!(names(&d).len(), 4);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The save takes the place of a link, as it did in 0.8.0: what it leads
+    /// to stays.
+    #[test]
+    fn a_link_to_a_session_becomes_a_file() {
+        let (d, f) = room("link");
+        let was = read(&f);
+        let link = d.join("link.mfs");
+        std::os::unix::fs::symlink("room.mfs", &link).unwrap();
+        let is_link = |p: &Path| std::fs::symlink_metadata(p).unwrap().is_symlink();
+        let (code, r) = run(&d, "link.mfs", &cube("x"), &[]);
+        assert_eq!((code, &r["session_backup"]), (0, &json!("link.mfs.v1.bak")));
+        assert!(!is_link(&link) && made(&link).contains(&"x".to_string()));
+        assert_eq!(read(&f), was);
+        // One that leads nowhere.
+        let link = d.join("nowhere.mfs");
+        std::os::unix::fs::symlink("nothing.mfs", &link).unwrap();
+        assert_eq!(run(&d, "nowhere.mfs", &cube("x"), &[]).0, 0);
+        assert!(!is_link(&link) && made(&link) == ["x"]);
+        let want = ["link.mfs", "link.mfs.v1.bak", "nowhere.mfs", "room.mfs"];
+        assert_eq!(names(&d), want);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Who may not read the session may not read its copy. The session
+    /// itself is a new file at each save, as it always was.
+    #[test]
+    fn the_copy_is_as_private_as_the_session() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        for m in [0o600, 0o640, 0o444] {
+            let (d, f) = room(&format!("mode{m:o}"));
+            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(m)).unwrap();
+            let (code, r) = run(&d, "room.mfs", &cube("x"), &[]);
+            assert_eq!(code, 0, "{r}");
+            assert_eq!(mode(&d.join("room.mfs.v1.bak")), m, "{m:o}");
+            std::fs::write(d.join("new"), "").unwrap();
+            assert_eq!(mode(&f), mode(&d.join("new")));
+            let _ = std::fs::remove_dir_all(&d);
+        }
     }
 
     /// Calls that only look neither wait nor hold up others, and drop nothing.
@@ -283,29 +434,6 @@ mod at_once {
         assert!(t.elapsed() < TURN);
         assert_eq!(writes.end().0, 0);
         assert_eq!(made(&d.join("room.mfs")), ["old", "second", "first"]);
-        let _ = std::fs::remove_dir_all(&d);
-    }
-
-    /// A lock whose holder is stopped does not keep others from saving.
-    #[test]
-    #[allow(unsafe_code)]
-    fn a_lock_that_stays_blocks_nobody() {
-        unsafe extern "C" {
-            fn flock(fd: i32, how: i32) -> i32;
-        }
-        let d = tmpdir("held");
-        assert_eq!(run(&d, "room.mfs", &cube("old"), &[]).0, 0);
-        // Of the folder: for the moment to save. Of the file: for a turn.
-        for (path, name, wait) in [(&d, "a", SAVE), (&d.join("room.mfs"), "b", TURN)] {
-            let held = File::open(path).unwrap();
-            // SAFETY: takes two numbers; the file is open.
-            assert_eq!(unsafe { flock(held.as_raw_fd(), 2) }, 0);
-            let t = Instant::now();
-            assert_eq!(run(&d, "room.mfs", &cube(name), &[]).0, 0);
-            let t = t.elapsed();
-            assert!(t >= wait && t < 3 * wait, "{name}: {t:?}");
-        }
-        assert_eq!(made(&d.join("room.mfs")), ["old", "a", "b"]);
         let _ = std::fs::remove_dir_all(&d);
     }
 }
@@ -380,16 +508,17 @@ fn a_copy_never_takes_the_place_of_another() {
 fn without_the_copy_the_call_ends() {
     let (d, short) = room("cannot");
     let was = read(&short);
-    // The session and its temporary file have room for their names, the
-    // copy's temporary file has not (255 bytes).
-    let long = format!("{}.mfs", "r".repeat(239));
+    // The session's temporary file has room for its name (255 bytes; it adds
+    // 14 to 20), the copy's has not (7 more).
+    let long = format!("{}.mfs", "r".repeat(231));
     let f = d.join(&long);
     std::fs::rename(&short, &f).unwrap();
     let (code, r) = run(&d, &long, &cube("x"), &[]);
     assert_eq!((code, &r["session_saved"]), (1, &json!(false)), "{r}");
     assert_eq!(r["error"]["code"], "io");
     let hint = r["error"]["hint"].as_str().unwrap();
-    assert!(hint.contains("--no-session-backup"), "{r}");
+    let says = ["--no-session-backup", "are there already"];
+    assert!(says.iter().all(|s| hint.contains(s)), "{r}");
     assert_eq!(read(&f), was);
     assert_eq!(names(&d), [long.as_str()]);
     let (code, r) = run(&d, &long, &cube("x"), &["--no-session-backup"]);
@@ -404,22 +533,53 @@ fn without_the_copy_the_call_ends() {
 #[cfg(unix)]
 #[test]
 fn a_folder_that_takes_no_files_leaves_the_session_alone() {
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::{fs::PermissionsExt, process::CommandExt};
     let (d, f) = room("closed");
     let was = read(&f);
     let mode = |m| std::fs::set_permissions(&d, std::fs::Permissions::from_mode(m)).unwrap();
     mode(0o555);
-    // (Root may write anywhere.)
-    let root = std::fs::write(d.join("try"), "").is_ok();
-    let (code, r) = run(&d, "room.mfs", &cube("x"), &[]);
-    mode(0o755);
-    if root {
-        eprintln!("this user may write anywhere: not tested");
-    } else {
-        assert_eq!((code, &r["session_saved"]), (1, &json!(false)), "{r}");
-        assert_eq!(r["error"]["code"], "io");
-        assert_eq!(read(&f), was);
-        assert_eq!(names(&d), ["room.mfs"]);
+    let mut c = apply(&d, "room.mfs", &cube("x"), &[]);
+    let bin = tmpdir("closed-bin");
+    if std::fs::write(d.join("try"), "").is_ok() {
+        // Root may write anywhere: as somebody else, who can run a copy.
+        std::fs::remove_file(d.join("try")).unwrap();
+        let exe = bin.join("meshforge");
+        std::fs::copy(BIN, &exe).unwrap();
+        let args: Vec<_> = c.get_args().map(|a| a.to_owned()).collect();
+        c = Command::new(exe);
+        c.current_dir(&d)
+            .args(args)
+            .uid(65534)
+            .stdout(Stdio::piped());
     }
+    let o = c.output();
+    mode(0o755);
+    let r: Value = serde_json::from_slice(&o.unwrap().stdout).unwrap();
+    assert_eq!(r["session_saved"], false, "{r}");
+    assert_eq!(r["error"]["code"], "io");
+    assert_eq!(read(&f), was);
+    assert_eq!(names(&d), ["room.mfs"]);
+    let _ = std::fs::remove_dir_all(&d);
+    let _ = std::fs::remove_dir_all(&bin);
+}
+
+/// Every error of a call with a session says that it was not saved, also one
+/// that ends it before the file is opened.
+#[test]
+fn every_error_says_that_nothing_was_saved() {
+    let d = tmpdir("errors");
+    std::fs::write(d.join("bad.mfs"), "no session").unwrap();
+    let bad = json!({"op": "no such op"});
+    for (f, cmd, more) in [
+        ("bad.mfs", &cube("x"), &[][..]),
+        ("a.mfs", &bad, &[]),
+        ("a.mfs", &cube("x"), &["-o", "a.xyz"]),
+        ("a.mfs", &cube("x"), &["--in", "nowhere.glb"]),
+        ("a.glb", &cube("x"), &[]),
+    ] {
+        let (code, r) = run(&d, f, cmd, more);
+        assert!(code > 0 && r["session_saved"] == false, "{f} {more:?}: {r}");
+    }
+    assert_eq!(names(&d), ["bad.mfs"]);
     let _ = std::fs::remove_dir_all(&d);
 }

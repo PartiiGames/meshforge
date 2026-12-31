@@ -21,6 +21,8 @@ pub struct RunArgs {
     pub session: Option<String>,
     /// Keep a copy of a session file whose format this call raises.
     pub session_backup: bool,
+    /// Take turns with other calls that change the session file.
+    pub session_lock: bool,
     pub dry_run: bool,
     pub max_faces: Option<u64>,
     pub max_total_faces: Option<u64>,
@@ -402,7 +404,7 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
             let limits = a.max_faces.is_some() || a.max_total_faces.is_some();
             let logs = !a.inputs.is_empty() || cmds.iter().any(session_file::is_logged);
             let (f, s) = if !a.dry_run && (limits || logs) {
-                SessionFile::open_to_write(p)?
+                SessionFile::open_to_write(p, a.session_lock)?
             } else {
                 SessionFile::open(p)?
             };
@@ -769,10 +771,7 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
         }
         if let Some(f) = &sfile {
             if f.grown() || a.max_faces.is_some() || a.max_total_faces.is_some() {
-                let saved = f.save(a.session_backup).map_err(|mut e| {
-                    e.body.insert("session_saved".into(), json!(false));
-                    e
-                })?;
+                let saved = f.save(a.session_backup)?;
                 session_format = Some(saved.version);
                 if let Some(b) = saved.backup {
                     eprintln!("kept {b} (the session in its older format)");

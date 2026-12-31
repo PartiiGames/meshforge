@@ -106,16 +106,24 @@ pub type CliResult<T> = Result<T, CliError>;
 
 /// Reads a file, mapping failures to an `io` error (exit 1) with a hint.
 pub fn read_file(path: &str) -> CliResult<Vec<u8>> {
-    std::fs::read(path).map_err(|e| {
-        let hint = match e.kind() {
-            std::io::ErrorKind::NotFound => {
-                "check the path (relative paths are resolved from the current directory)"
-            }
-            std::io::ErrorKind::PermissionDenied => "check the file permissions",
-            _ => "check that the path is a readable file",
-        };
-        CliError::io(format!("cannot read '{path}': {e}")).hint(hint)
-    })
+    std::fs::read(path).map_err(|e| cannot_read(path, &e))
+}
+
+fn cannot_read(path: &str, e: &std::io::Error) -> CliError {
+    let hint = match e.kind() {
+        // (Reading asks for its memory so that it can be refused.)
+        std::io::ErrorKind::OutOfMemory => {
+            let what = "it takes more memory than this process may use";
+            return CliError::command("too_much_work", format!("cannot read '{path}': {what}"))
+                .hint("allow meshforge more memory, or use a smaller file");
+        }
+        std::io::ErrorKind::NotFound => {
+            "check the path (relative paths are resolved from the current directory)"
+        }
+        std::io::ErrorKind::PermissionDenied => "check the file permissions",
+        _ => "check that the path is a readable file",
+    };
+    CliError::io(format!("cannot read '{path}': {e}")).hint(hint)
 }
 
 /// Reads a file of at most `max` bytes (fonts, images). The size is checked
@@ -138,16 +146,7 @@ pub fn read_file_max(path: &str, max: u64) -> CliResult<Vec<u8>> {
             return Err(too_big(m.len()));
         }
     }
-    let io_err = |e: std::io::Error| {
-        let hint = match e.kind() {
-            std::io::ErrorKind::NotFound => {
-                "check the path (relative paths are resolved from the current directory)"
-            }
-            std::io::ErrorKind::PermissionDenied => "check the file permissions",
-            _ => "check that the path is a readable file",
-        };
-        CliError::io(format!("cannot read '{path}': {e}")).hint(hint)
-    };
+    let io_err = |e: std::io::Error| cannot_read(path, &e);
     let f = std::fs::File::open(path).map_err(io_err)?;
     let mut out = Vec::new();
     f.take(max + 1).read_to_end(&mut out).map_err(io_err)?;
@@ -168,6 +167,17 @@ pub fn write_file_with<T>(
     path: &str,
     fill: impl FnOnce(&mut std::fs::File) -> std::io::Result<T>,
 ) -> CliResult<T> {
+    make_parents(path)?;
+    std::fs::File::create(path)
+        .and_then(|mut f| fill(&mut f))
+        .map_err(|e| {
+            CliError::io(format!("cannot write '{path}': {e}"))
+                .hint("check that the path is not a directory and is writable")
+        })
+}
+
+/// Creates the missing parent directories of `path` (reported on stderr).
+pub fn make_parents(path: &str) -> CliResult<()> {
     if let Some(dir) = std::path::Path::new(path)
         .parent()
         .filter(|d| !d.as_os_str().is_empty() && !d.exists())
@@ -181,12 +191,7 @@ pub fn write_file_with<T>(
         })?;
         eprintln!("created directory {}", dir.display());
     }
-    std::fs::File::create(path)
-        .and_then(|mut f| fill(&mut f))
-        .map_err(|e| {
-            CliError::io(format!("cannot write '{path}': {e}"))
-                .hint("check that the path is not a directory and is writable")
-        })
+    Ok(())
 }
 
 /// A command API error of a call that is not a JSON command.
@@ -201,7 +206,15 @@ pub fn api_error(e: meshforge::command::CommandError) -> CliError {
 
 #[cfg(test)]
 mod read_max_tests {
-    use super::read_file_max;
+    use super::{cannot_read, read_file_max};
+
+    #[test]
+    fn refused_memory_is_not_a_bad_file() {
+        let e = cannot_read("a.mfs", &std::io::ErrorKind::OutOfMemory.into());
+        assert_eq!(e.code, "too_much_work");
+        let e = cannot_read("a.mfs", &std::io::ErrorKind::NotFound.into());
+        assert_eq!(e.code, "io");
+    }
 
     #[test]
     fn size_limit_holds_for_devices_and_files() {

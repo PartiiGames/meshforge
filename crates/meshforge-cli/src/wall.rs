@@ -79,7 +79,8 @@ pub fn arm(json: bool, session: bool) {
 }
 
 /// Runs a command; if it panics or runs out of memory, that is an error like
-/// any other. `session`: it has a session file.
+/// any other. `session`: it has a session file, and every error says whether
+/// that was saved.
 pub fn guarded<T>(json: bool, session: bool, f: impl FnOnce() -> CliResult<T>) -> CliResult<T> {
     arm(json, session);
     if cfg!(panic = "abort") {
@@ -88,7 +89,13 @@ pub fn guarded<T>(json: bool, session: bool, f: impl FnOnce() -> CliResult<T>) -
             Answer::error(&bug(&i.to_string().replace('\n', " ")), json).give();
         }));
     }
-    no_panic(f, |text| bug(&text))
+    no_panic(f, |text| bug(&text)).map_err(|mut e| {
+        if session {
+            let saved = SAVED.load(Ordering::SeqCst);
+            (e.body.entry("session_saved")).or_insert(saved.into());
+        }
+        e
+    })
 }
 
 /// The text of a panic says that the system gave rayon or std no thread.

@@ -27,7 +27,11 @@ const CLI_ERROR_CODES: &[(&str, &str)] = &[
     ),
     (
         "session_changed",
-        "another call saved the --session file while this one ran; nothing was saved, run it again",
+        "the --session file was saved, made or removed while this call ran; nothing was saved, run it again",
+    ),
+    (
+        "session_busy",
+        "another call was working on the --session file for 30 seconds; nothing was run, try again",
     ),
     (
         "empty",

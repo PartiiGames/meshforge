@@ -28,18 +28,21 @@
 //! The next version that changes a rule must add a count of its own and
 //! raise [`VERSION`] again, for the same reason.
 //!
-//! [`SessionFile::save`] replaces only the file that was opened: if another
-//! call has saved it since, this one ends with `session_changed` instead of
-//! dropping the other's commands. So that this is rare, calls that will write
-//! take turns ([`turns`]) from opening the file to saving it. The first save in a later format keeps the
-//! old file as `FILE.v1.bak`, for the versions that cannot read the new one.
+//! Calls that will write take turns ([`turns`]) from opening the file to
+//! saving it; one that does not get its turn ends with `session_busy` before
+//! it does anything. [`SessionFile::save`] also replaces only the file that
+//! was opened: if it is another by then (made or saved by a program that takes
+//! no turns, or where there are no locks), the call ends with
+//! `session_changed` instead of dropping what is in it. The first save in a
+//! later format keeps the old file as `FILE.v1.bak`, for the versions that
+//! cannot read the new one.
 
 use crate::error::{read_file, CliError, CliResult};
 use meshforge::command::Session;
 use serde_json::{json, Value};
 use std::fs::{self, File};
 use std::hash::Hasher;
-use std::io::{ErrorKind, Read, Write};
+use std::io::{ErrorKind, Read, Seek, Write};
 use std::path::Path;
 
 pub const FORMAT: &str = "meshforge-session";
@@ -74,7 +77,7 @@ pub struct SessionFile {
 
 struct Opened {
     version: u64,
-    stamp: (usize, u64),
+    stamp: (u64, u64),
     /// Commands in the log.
     logged: usize,
 }
@@ -86,11 +89,21 @@ pub struct Saved {
     pub backup: Option<String>,
 }
 
-/// Tells one content from another (within this process).
-fn stamp(bytes: &[u8]) -> (usize, u64) {
-    let mut h = std::hash::DefaultHasher::new();
-    h.write(bytes);
-    (bytes.len(), h.finish())
+/// Tells one content from another (within this process). It reads a piece at
+/// a time: a session can be large, and memory short.
+fn stamp(mut r: impl Read) -> std::io::Result<(u64, u64)> {
+    const PIECE: u64 = 1 << 16;
+    let (mut h, mut len) = (std::hash::DefaultHasher::new(), 0);
+    let mut piece = Vec::with_capacity(PIECE as usize);
+    loop {
+        piece.clear();
+        let n = (&mut r).take(PIECE).read_to_end(&mut piece)?;
+        if n == 0 {
+            return Ok((len, h.finish()));
+        }
+        h.write(&piece);
+        len += n as u64;
+    }
 }
 
 /// Tells whether a file was replaced, without reading it. (On Unix while the
@@ -185,11 +198,35 @@ impl SessionFile {
     }
 
     /// The same for a call that is going to save it: it waits for its turn.
-    pub fn open_to_write(path: &str) -> CliResult<(SessionFile, Session)> {
-        Self::open_as(path, turns::to_write(path))
+    /// `lock`: false for a caller who keeps other calls away himself.
+    pub fn open_to_write(path: &str, lock: bool) -> CliResult<(SessionFile, Session)> {
+        if !lock {
+            return Self::open(path);
+        }
+        match turns::to_write(path) {
+            Some(turns::Turn::Got(l)) => Self::open_as(path, Some(l), false),
+            // (One made since then is another call's, and stays: see `replace`.)
+            Some(turns::Turn::NoFile) => Self::open_as(path, None, true),
+            Some(turns::Turn::NoLocks) => Self::open(path),
+            None => Err(CliError::command(
+                "session_busy",
+                format!(
+                    "another call is working on session '{path}' and has not ended within {} seconds",
+                    turns::TURN.as_secs()
+                ),
+            )
+            .hint(
+                "try again when it is done: this call has run and written nothing. If you hold a \
+                 lock (flock) on the session file yourself, pass --no-session-lock",
+            )),
+        }
     }
 
-    fn open_as(path: &str, turn: Option<turns::Lock>) -> CliResult<(SessionFile, Session)> {
+    fn open_as(
+        path: &str,
+        turn: Option<turns::Lock>,
+        new: bool,
+    ) -> CliResult<(SessionFile, Session)> {
         let mut sf = SessionFile {
             path: path.to_string(),
             _turn: turn,
@@ -201,7 +238,7 @@ impl SessionFile {
             max_total_faces: None,
         };
         let mut session = Session::new();
-        if !Path::new(path).exists() {
+        if new || !Path::new(path).exists() {
             return Ok((sf, session));
         }
         let bytes = read_file(path)?;
@@ -239,7 +276,8 @@ impl SessionFile {
         let n = sf.log.len();
         sf.opened = Some(Opened {
             version: version.unwrap_or(VERSION),
-            stamp: stamp(&bytes),
+            stamp: stamp(&bytes[..])
+                .map_err(|e| CliError::io(format!("cannot read '{path}': {e}")))?,
             logged: n,
         });
         let old = |key: &str, last: &str| match v.get(key) {
@@ -323,12 +361,19 @@ impl SessionFile {
             v["version"] = json!(1);
             v.as_object_mut().expect("an object").remove("log_070");
         }
-        let tmp = format!("{}.tmp{}", self.path, tmp_suffix());
         let text = v.to_string();
         let json = crate::make::JSON.load(std::sync::atomic::Ordering::SeqCst);
         crate::wall::saving(json, || {
-            let r = crate::error::write_file(&tmp, text.as_bytes())
-                .and_then(|()| self.replace(&tmp, version, keep));
+            crate::error::make_parents(&self.path)?;
+            let cannot = |e| self.cannot(e);
+            let (tmp, mut f) = new_file(&format!("{}.tmp", self.path), None).map_err(cannot)?;
+            // On the disk before it takes the place of what is there.
+            let r = (f.write_all(text.as_bytes()).and_then(|()| f.sync_all()))
+                .map_err(cannot)
+                .and_then(|()| {
+                    drop(f); // (Windows renames no open file.)
+                    self.replace(&tmp, version, keep)
+                });
             if r.is_err() {
                 let _ = fs::remove_file(&tmp);
             }
@@ -339,11 +384,7 @@ impl SessionFile {
     /// Puts `tmp` in the place of the file that was opened.
     fn replace(&self, tmp: &str, version: u64, keep: bool) -> CliResult<Option<String>> {
         let path = &self.path;
-        let cannot = |e: std::io::Error| {
-            CliError::io(format!("cannot write session '{path}': {e}"))
-                .hint("check that the directory is writable")
-        };
-        let _alone = turns::to_save(path);
+        let cannot = |e| self.cannot(e);
         let Some(was) = &self.opened else {
             // A second name for a file is refused where there is one.
             match fs::hard_link(tmp, path) {
@@ -359,17 +400,15 @@ impl SessionFile {
             _ => cannot(e),
         })?;
         let id = identity(&now.metadata().map_err(cannot)?);
-        let mut bytes = Vec::new();
-        now.read_to_end(&mut bytes).map_err(cannot)?;
-        if stamp(&bytes) != was.stamp {
+        if stamp(&mut now).map_err(cannot)? != was.stamp {
             return Err(self.changed());
         }
         let backup = (keep && was.version < version)
-            .then(|| back_up(path, was.version, &bytes))
+            .then(|| back_up(path, was.version, &mut now, was.stamp))
             .transpose()?;
-        // Windows may refuse to replace a file that is open.
-        #[cfg(not(unix))]
-        drop(now);
+        // Windows, and a network drive of its kind (which has no locks for
+        // us), may refuse to replace a file that is open.
+        let _open = (cfg!(unix) && self._turn.is_some()).then_some(now);
         if !fs::metadata(path).is_ok_and(|m| identity(&m) == id) {
             return Err(self.changed());
         }
@@ -377,85 +416,78 @@ impl SessionFile {
         Ok(backup)
     }
 
+    fn cannot(&self, e: std::io::Error) -> CliError {
+        CliError::io(format!("cannot write session '{}': {e}", self.path))
+            .hint("check that the directory is writable")
+    }
+
     fn changed(&self) -> CliError {
         CliError::command(
             "session_changed",
             format!(
-                "'{}' is not the file this call opened: another call saved or removed it meanwhile",
+                "'{}' is not the file this call opened: it was saved, made or removed meanwhile",
                 self.path
             ),
         )
         .hint(
             "run it again: it then starts from the file as it is now. Nothing of this call is in \
-             the session, and files it wrote (-o, exports) lack the other call's changes. It happens \
-             when a call takes longer than others wait for it, or two make a new file at once",
+             the session, and files it wrote (-o, exports) lack what is new there. It happens \
+             when two calls make a new file at once, when another program or a call with \
+             --no-session-lock saves the file, and on drives without locks",
         )
     }
 }
 
-/// Locks between calls on one session file. There are two. A call that will
-/// write holds the first from opening the file to saving it, so that calls at
-/// the same time do their work one after the other. Because a call can take
-/// minutes, others wait for it only so long and then go on; then it is the
-/// check in [`SessionFile::replace`] that decides who may save. The second
-/// is held for that check and the rename alone, so that no two calls are
-/// there at once, whoever waited for what.
+/// One lock per session file. A call that will write holds it from opening
+/// the file to having saved it, so calls at the same time do their work one
+/// after the other. Whoever does not get it in time does nothing at all: it
+/// is the call that has worked for minutes that saves, and the others that try
+/// again.
 ///
 /// The system lets go of a lock when its holder ends, however that happens.
-/// Where there are no locks (a network drive, another system) `None` comes
-/// at once, and the check stands alone.
+/// Where there are no locks (some network drives, other systems), the check in
+/// [`SessionFile::replace`] stands alone.
 mod turns {
     use std::time::{Duration, Instant};
 
-    /// Calls take some milliseconds, up to a second or so: ten seconds let a
-    /// long queue of those through, and are short beside the time after which
-    /// those who start such calls usually give up on them.
-    const TURN: Duration = Duration::from_secs(10);
-    /// Checking and renaming take milliseconds: this is only ever reached
-    /// when the holder is stopped.
-    const SAVE: Duration = Duration::from_secs(2);
-
-    pub fn to_write(path: &str) -> Option<Lock> {
-        until(TURN, || sys::turn(path))
-    }
-
-    pub fn to_save(path: &str) -> Option<Lock> {
-        until(SAVE, || sys::save(path))
-    }
-
-    pub use sys::Lock;
+    /// Calls take some milliseconds, up to a second or so: this lets a long
+    /// queue of those through.
+    pub const TURN: Duration = Duration::from_secs(30);
 
     #[cfg_attr(
         not(any(target_os = "linux", target_os = "macos", windows)),
         allow(dead_code)
     )]
-    enum Try {
+    pub enum Turn {
         Got(Lock),
-        Held,
-        /// No locks here, or no file.
-        None,
+        /// Nothing to lock: two calls that make a file are told apart when
+        /// they do.
+        NoFile,
+        NoLocks,
     }
 
-    fn until(limit: Duration, mut attempt: impl FnMut() -> Try) -> Option<Lock> {
-        let end = Instant::now() + limit;
+    pub use sys::Lock;
+
+    /// None: another call has it, and kept it.
+    pub fn to_write(path: &str) -> Option<Turn> {
+        let end = Instant::now() + TURN;
         loop {
-            match attempt() {
-                Try::Got(l) => return Some(l),
-                Try::Held if Instant::now() < end => std::thread::sleep(Duration::from_millis(3)),
-                _ => return None,
+            let t = sys::turn(path);
+            if t.is_some() || Instant::now() >= end {
+                return t;
             }
+            std::thread::sleep(Duration::from_millis(3));
         }
     }
 
-    /// `flock` on the session file, and on its folder. No file of our own.
+    /// `flock` on the session file itself.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[allow(unsafe_code)]
     mod sys {
-        use super::Try;
+        use super::Turn;
         use std::fs::{metadata, File};
-        use std::io::{Error, ErrorKind};
+        use std::io::{Error, ErrorKind, Read, Result};
         use std::os::fd::AsRawFd;
-        use std::path::Path;
 
         pub struct Lock(#[allow(dead_code)] File);
 
@@ -464,46 +496,77 @@ mod turns {
         }
         const EXCLUSIVE_NOW: i32 = 2 | 4;
 
-        fn lock(f: File) -> Try {
-            // SAFETY: takes two numbers; the file is open.
-            if unsafe { flock(f.as_raw_fd(), EXCLUSIVE_NOW) } == 0 {
-                Try::Got(Lock(f))
-            } else if Error::last_os_error().kind() == ErrorKind::WouldBlock {
-                Try::Held
-            } else {
-                Try::None
-            }
+        pub fn turn(path: &str) -> Option<Turn> {
+            turn_if(path, |path| File::open(path)?.read(&mut [0]))
         }
 
-        pub(super) fn turn(path: &str) -> Try {
-            let Ok(f) = File::open(path) else {
-                return Try::None;
+        /// `look` reads the file through another descriptor.
+        fn turn_if(path: &str, look: impl Fn(&str) -> Result<usize>) -> Option<Turn> {
+            match metadata(path) {
+                Ok(m) if m.is_file() => {}
+                Err(e) if e.kind() == ErrorKind::NotFound => return Some(Turn::NoFile),
+                _ => return Some(Turn::NoLocks),
+            }
+            // NFS locks only what may be written. A file that may not is
+            // still replaced by a save: then for reading.
+            let open = File::options().read(true).write(true).open(path);
+            let f = match open.or_else(|_| File::open(path)) {
+                Ok(f) => f,
+                // (Gone just now: look again.)
+                Err(e) if e.kind() == ErrorKind::NotFound => return None,
+                Err(_) => return Some(Turn::NoLocks),
             };
-            match lock(f) {
-                // The holder before put another file in its place: that one
-                // is to be locked.
-                Try::Got(Lock(f)) if !same(&f, path) => Try::Held,
-                t => t,
+            // SAFETY: takes two numbers; the file is open.
+            if unsafe { flock(f.as_raw_fd(), EXCLUSIVE_NOW) } != 0 {
+                let held = Error::last_os_error().kind() == ErrorKind::WouldBlock;
+                return (!held).then_some(Turn::NoLocks);
             }
+            // The holder before put another file in its place: that one is to
+            // be locked.
+            let id = |m: Result<_>| m.ok().map(|m| super::super::identity(&m).2);
+            if id(f.metadata()) != id(metadata(path)) {
+                return None;
+            }
+            // On a Windows share this lock keeps out every other descriptor,
+            // also those this call reads and replaces the file with.
+            if look(path).is_err() {
+                return Some(Turn::NoLocks); // (closing `f` unlocks)
+            }
+            Some(Turn::Got(Lock(f)))
         }
 
-        fn same(f: &File, path: &str) -> bool {
-            let id = |m: std::io::Result<_>| m.ok().map(|m| super::super::identity(&m).2);
-            id(f.metadata()) == id(metadata(path))
-        }
+        #[cfg(test)]
+        mod tests {
+            use super::*;
 
-        pub(super) fn save(path: &str) -> Try {
-            let dir = Path::new(path).parent();
-            let dir = dir.filter(|d| !d.as_os_str().is_empty());
-            File::open(dir.unwrap_or(Path::new("."))).map_or(Try::None, lock)
+            #[test]
+            fn a_lock_that_keeps_its_own_call_out_is_given_back() {
+                let d = std::env::temp_dir().join(format!("mf-turn-{}", std::process::id()));
+                std::fs::create_dir_all(&d).unwrap();
+                let f = d.join("a.mfs");
+                let p = f.to_str().unwrap();
+                assert!(matches!(turn(p), Some(Turn::NoFile)));
+                std::fs::write(&f, "x").unwrap();
+                let no = |_: &str| Err(ErrorKind::PermissionDenied.into());
+                assert!(matches!(turn_if(p, no), Some(Turn::NoLocks)));
+                // It is free again, and a lock that is held is seen.
+                let held = turn(p);
+                assert!(matches!(held, Some(Turn::Got(_))));
+                assert!(turn(p).is_none());
+                drop(held);
+                assert!(matches!(turn(p), Some(Turn::Got(_))));
+                // Not a file: nothing to wait for.
+                assert!(matches!(turn(d.to_str().unwrap()), Some(Turn::NoLocks)));
+                let _ = std::fs::remove_dir_all(&d);
+            }
         }
     }
 
-    /// Two small files beside the session that only one call can have open.
-    /// The system removes them when it closes them.
+    /// An empty file beside the session that only one call can have open. The
+    /// system removes it when it closes it.
     #[cfg(windows)]
     mod sys {
-        use super::Try;
+        use super::Turn;
         use std::fs::File;
         use std::os::windows::fs::OpenOptionsExt;
 
@@ -514,105 +577,162 @@ mod turns {
         const ACCESS_DENIED: i32 = 5;
         const SHARING_VIOLATION: i32 = 32;
 
-        fn lock(path: String) -> Try {
+        pub fn turn(path: &str) -> Option<Turn> {
             let mut how = File::options();
             how.write(true)
                 .create(true)
                 .access_mode(WRITE_AND_DELETE)
                 .share_mode(0)
                 .custom_flags(DELETE_ON_CLOSE);
-            for _ in 0..20 {
-                match how.open(&path) {
-                    Ok(f) => return Try::Got(Lock(f)),
+            for _ in 0..100 {
+                match how.open(format!("{path}.meshforge-turn")) {
+                    Ok(f) => return Some(Turn::Got(Lock(f))),
                     Err(e) => match e.raw_os_error() {
-                        Some(SHARING_VIOLATION) => return Try::Held,
+                        Some(SHARING_VIOLATION) => return None,
                         // It is being removed, or we may not write here.
                         Some(ACCESS_DENIED) => {}
-                        _ => return Try::None,
+                        _ => return Some(Turn::NoLocks),
                     },
                 }
                 std::thread::sleep(std::time::Duration::from_millis(3));
             }
-            Try::None
-        }
-
-        pub(super) fn turn(path: &str) -> Try {
-            lock(format!("{path}.turn"))
-        }
-
-        pub(super) fn save(path: &str) -> Try {
-            lock(format!("{path}.saving"))
+            Some(Turn::NoLocks)
         }
     }
 
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     mod sys {
-        use super::Try;
-
         pub enum Lock {}
 
-        pub(super) fn turn(_: &str) -> Try {
-            Try::None
-        }
-
-        pub(super) fn save(_: &str) -> Try {
-            Try::None
+        pub fn turn(_: &str) -> Option<super::Turn> {
+            Some(super::Turn::NoLocks)
         }
     }
 }
 
-/// Keeps `bytes`, the session file at `path` in format `version`, as
+/// Keeps the session file at `path`, open as `now`, in format `version`, as
 /// `PATH.v1.bak`, or `PATH.v1-2.bak` and so on where another file has that
 /// name. A copy that is there already is not made again.
-fn back_up(path: &str, version: u64, bytes: &[u8]) -> CliResult<String> {
-    let tmp = format!("{path}.v{version}.bak.tmp{}", tmp_suffix());
-    let write = |mut f: File| f.write_all(bytes).and_then(|()| f.sync_all());
-    let made = File::create(&tmp).and_then(write).and_then(|()| {
-        for i in 1.. {
-            let more = if i > 1 {
-                format!("-{i}")
-            } else {
-                String::new()
-            };
-            let name = format!("{path}.v{version}{more}.bak");
-            // (Unlike a rename, a link never takes the place of a file.)
-            let r = fs::hard_link(&tmp, &name).or_else(|e| {
-                if e.kind() == ErrorKind::AlreadyExists {
-                    return Err(e);
+fn back_up(path: &str, version: u64, now: &mut File, content: (u64, u64)) -> CliResult<String> {
+    // Who may not read the session may not read the copy.
+    let mut write = |mut f: File, mode| {
+        now.rewind()?;
+        std::io::copy(now, &mut f)?;
+        #[cfg(unix)]
+        f.set_permissions(mode)?;
+        #[cfg(not(unix))]
+        let _ = mode;
+        f.sync_all()
+    };
+    let same = |name: &str| File::open(name).and_then(stamp).is_ok_and(|s| s == content);
+    let mut made = || {
+        let mode = fs::metadata(path)?.permissions();
+        let (tmp, f) = new_file(&format!("{path}.v{version}.bak.tmp"), Some(0o600))?;
+        let name_it = || {
+            write(f, mode.clone())?;
+            for i in 1.. {
+                let more = if i > 1 {
+                    format!("-{i}")
+                } else {
+                    String::new()
+                };
+                let name = format!("{path}.v{version}{more}.bak");
+                // (Unlike a rename, a link never takes the place of a file.)
+                let r = fs::hard_link(&tmp, &name).or_else(|e| {
+                    if e.kind() == ErrorKind::AlreadyExists {
+                        return Err(e);
+                    }
+                    // No hard links here.
+                    let f = create_new(&name, Some(0o600))?;
+                    write(f, mode.clone()).inspect_err(|_| drop(fs::remove_file(&name)))
+                });
+                match r {
+                    Err(e) if e.kind() != ErrorKind::AlreadyExists => return Err(e),
+                    Err(_) if !same(&name) => {}
+                    _ => return Ok(name),
                 }
-                // No hard links here.
-                let f = File::create_new(&name)?;
-                write(f).inspect_err(|_| drop(fs::remove_file(&name)))
-            });
-            match r {
-                Ok(()) => return Ok(name),
-                Err(e) if e.kind() != ErrorKind::AlreadyExists => return Err(e),
-                Err(_) if fs::read(&name).is_ok_and(|b| b == bytes) => return Ok(name),
-                Err(_) => {}
             }
-        }
-        unreachable!("a name is free")
-    });
-    let _ = fs::remove_file(&tmp);
-    made.map_err(|e| {
+            unreachable!("a name is free")
+        };
+        let r = name_it();
+        let _ = fs::remove_file(&tmp);
+        r
+    };
+    made().map_err(|e| {
         CliError::io(format!(
             "cannot keep a copy of session '{path}', which this call would raise from format {version}: {e}"
         ))
-        .hint("make room or allow new files in its folder; --no-session-backup saves without the copy, and then older versions of meshforge cannot open the session any more")
+        .hint("make room or allow new files in its folder, and run it again (files this call wrote, with -o or exports, are there already); --no-session-backup saves without the copy, and then older versions of meshforge cannot open the session any more")
     })
 }
 
-/// A suffix that keeps concurrent writers' temp files apart: the process id
-/// natively; under WASI (no process ids) the clock's nanoseconds.
-fn tmp_suffix() -> u128 {
+/// Makes a file that is not there, whatever the name: a file left behind by
+/// a call that was killed can be a second name of the session itself.
+fn new_file(start: &str, mode: Option<u32>) -> std::io::Result<(String, File)> {
+    let clock = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
     #[cfg(not(target_os = "wasi"))]
-    {
-        u128::from(std::process::id())
-    }
+    let id = std::process::id();
     #[cfg(target_os = "wasi")]
-    {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos())
+    let id = 0; // (it has no processes)
+    new_file_from(start, id, clock.map_or(0, |d| d.subsec_nanos()), mode)
+}
+
+fn new_file_from(
+    start: &str,
+    id: u32,
+    count: u32,
+    mode: Option<u32>,
+) -> std::io::Result<(String, File)> {
+    for i in 0..=u32::MAX {
+        let name = format!("{start}{id}-{:08x}", count.wrapping_add(i));
+        match create_new(&name, mode) {
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+            r => return r.map(|f| (name, f)),
+        }
+    }
+    Err(ErrorKind::AlreadyExists.into())
+}
+
+/// `mode`: of the new file, on Unix; none: as files are made here.
+fn create_new(name: &str, mode: Option<u32>) -> std::io::Result<File> {
+    let mut o = File::options();
+    o.write(true).create_new(true);
+    #[cfg(unix)]
+    if let Some(m) = mode {
+        std::os::unix::fs::OpenOptionsExt::mode(&mut o, m);
+    }
+    #[cfg(not(unix))]
+    let _ = mode;
+    o.open(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_that_is_taken_is_not_used() {
+        let d = std::env::temp_dir().join(format!("mf-new-{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        let start = d.join("a.mfs.tmp");
+        let start = start.to_str().unwrap();
+        for i in [0xffff_ffffu32, 0] {
+            fs::write(format!("{start}1-{i:08x}"), "mine").unwrap();
+        }
+        let (name, _) = new_file_from(start, 1, u32::MAX, None).unwrap();
+        assert_eq!(name, format!("{start}1-00000001"));
+        for i in [0xffff_ffffu32, 0] {
+            assert_eq!(fs::read(format!("{start}1-{i:08x}")).unwrap(), b"mine");
+        }
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_stamp_does_not_depend_on_how_the_file_is_read() {
+        let bytes: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+        let whole = stamp(&bytes[..]).unwrap();
+        assert_eq!(whole.0, 200_000);
+        assert_eq!(stamp(bytes[..7].chain(&bytes[7..])).unwrap(), whole);
+        assert_ne!(stamp(&bytes[1..]).unwrap(), whole);
     }
 }

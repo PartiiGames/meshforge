@@ -126,7 +126,7 @@ with the API's own error fields (<code>field</code>, <code>reason</code>, <code>
 (<code>ulimit -v</code>, a container that says no; code <code>too_much_work</code>) or aborted. Such
 a call may have written files by then, and the one it was writing may be
 incomplete; the hint says so. The session file is saved last and replaced in
-one step: with <code>--session</code> the reply has <code>session_saved</code>, and after <code>false</code> the
+one step: with <code>--session</code> every error reply has <code>session_saved</code>, and after <code>false</code> the
 file is what it was before the call. (Two ends have no reply: a process that
 the system kills outright, and one whose main thread has no room left for its
 stack, which ends with SIGSEGV. So a tool should treat an empty stdout as a
@@ -148,7 +148,7 @@ error: malformed JSON in &lt;stdin&gt; at line 3, column 11: expected value at l
 <h2 id="commands">Commands</h2>
 <h3 id="apply-alias-run">apply (alias: run)</h3>
 <pre><code>meshforge apply [FILE|-] [-e JSON]... [--in [NAME=]PATH]... [-o OUT.glb|.obj|.ply|.stl|.3mf]
-                [--session FILE.mfs [--no-session-backup]] [--dry-run] [--object NAME] [--max-faces N]
+                [--session FILE.mfs [--no-session-backup] [--no-session-lock]] [--dry-run] [--object NAME] [--max-faces N]
                 [--max-total-faces N] [--preview OUT.png [--wireframe] [--highlight-selection] [--style debug|beauty]]
                 [--keep-base64] [--brief | --full]</code></pre>
 <ul>
@@ -251,27 +251,32 @@ object names, face and vertex ids, selections and the undo/redo history.
 check a whole build in one call, <code>{"op":"query","objects":"*","include":["volume","closed"]}</code>
 returns a row per object (see "query" in <code>docs/command-api.md</code>).</p>
 <p><strong>Calls at the same time.</strong> Calls that will change a file take turns, from
-reading it to replacing it: each starts from what the one before saved. A
-call waits up to 10 seconds for its turn, long enough for a queue of ordinary
-calls, which take milliseconds. Then it goes on without: a long call (a cloth
-simulation) does not hold others up for longer. So that nothing is lost then, a call
-replaces the file only if it still is the one it read. Otherwise it
-ends with exit code 1, code <code>session_changed</code> and <code>"session_saved":false</code>,
-and the file keeps what the others saved; run it again. That happens to a call that
-takes longer than 10 seconds while others change the file, and to all but one of
-several that make the same new file at once. (meshforge 0.8.0 and older
-replaced the file whatever had become of it, and so dropped the other
-calls' commands.) Calls that only look (<code>query</code>, <code>-o</code>, <code>--dry-run</code>,
-<code>info</code>, <code>preview</code>) do not wait and hold nobody up.</p>
-<p>The turns are locks that the system releases when a call ends, however it
-ends (<code>flock</code> on the file and, for the moment of saving, on its folder), on Linux
-and macOS. On Windows they
-are two empty files beside the session, <code>crate.mfs.turn</code> and <code>crate.mfs.saving</code>, which
-the system removes with the call; that is tested with Wine, not on Windows
-itself. On a network drive without locks only the check is left, and two
-calls that save at the very same moment can still overwrite each other: send
-one call per file at a time there. An older meshforge or another program does
-not take part in any of this.</p>
+reading it to replacing it: each starts from what the one before saved. The
+turn comes first: until then a call has done nothing. It waits up to 30 seconds,
+long enough for a queue of ordinary calls, which take milliseconds. If another
+call (a long cloth simulation) is still working then, it ends with exit code 1,
+code <code>session_busy</code> and <code>"session_saved":false</code>, and has run and written
+nothing: try again later. The long call keeps its work. Calls that only look
+(<code>query</code>, <code>-o</code>, <code>--dry-run</code>, <code>info</code>, <code>preview</code>) do not wait and hold nobody up.</p>
+<p>A call also replaces the file only if it still is the one it read. Otherwise
+it ends with code <code>session_changed</code>, the file keeps what is in it, and you run
+the call again. With turns that happens only to all but one of several calls that make
+the same new file at once, or when another program or an older meshforge
+wrote the file. (meshforge 0.8.0 and older replaced the file whatever had become
+of it, and so dropped the other calls' commands.)</p>
+<p>The turn is a lock on the session file (<code>flock</code>), on Linux and macOS, which the
+system releases when the call ends, however it ends. If you serialise your calls
+with <code>flock</code> on the session file itself, meshforge would wait for you: pass
+<code>--no-session-lock</code>, and only the check is left. (Better lock another file: each save
+puts a new file in the session's place, so whoever waits for the old one and
+whoever opens the new one can both go on.) On Windows there is no
+lock: only the check is left, and two calls that save at the very same moment can
+overwrite each other. Send one call per file at a time there.</p>
+<p>On a network drive it depends on the drive. NFS gives the lock only for a file you may write.
+A Windows share (SMB) that would keep the call out of its own file, and any drive without locks,
+leave only the check, and two calls that save at the very same moment can still
+overwrite each other: send one call per file at a time there. We have not tested
+network drives.</p>
 <p><strong>A copy for older versions.</strong> The first change to a file of 0.7.1 or older
 raises its format (below), and those versions cannot open it any more. So that call
 keeps the file as it was, as <code>crate.mfs.v1.bak</code> beside it, and the reply says
