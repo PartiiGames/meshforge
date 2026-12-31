@@ -168,6 +168,23 @@ fn faces_with_corners_in_line_are_split_right_from_this_version_on() {
             assert!(near(&q["volume"], volume) && area, "{case} {n}: {q}");
         }
     }
+    // By hand: 2.94 of the prism is in the cube of 2, so `a`, with its modifier,
+    // is 8 - 2.94, and `b`, the cube of 3 less `a`, 27 - 5.06.
+    let live = log("lined_live");
+    let deleted = live.iter().position(|c| c["op"] == "delete_object");
+    let (a, b) = (("a", (5.06, 22.6)), ("b", (21.94, 76.6)));
+    for (f, commands, objects) in [
+        ("live_first.mfs", &live[..deleted.unwrap()], &[a, b][..]),
+        ("live_all.mfs", &live[..], &[b]),
+    ] {
+        apply(f, commands);
+        for &(n, (volume, area)) in objects {
+            let q = look(f, &[n]).remove(0);
+            assert_eq!(q["closed"], true, "{f} {n}: {q}");
+            let right = near(&q["volume"], volume) && near(&q["area"], area);
+            assert!(right, "{f} {n}: {q}");
+        }
+    }
     // The old file: what its commands made stays, a modifier that is still on
     // an object follows today's rule once the file is open.
     let mut old = log("lined_live");
