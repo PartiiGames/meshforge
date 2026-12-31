@@ -3717,26 +3717,24 @@ declare module "meshforge" {
     /** As in edge_slide. Default true. */
     correct_uv?: boolean;
   }
-  /** Cuts faces along a line of points (Blender's Knife): over the surface from point to point, or with direction projected as if drawn in that view. Crossed edges are split; the line may pass through vertices, run along edges and cross itself. closed selects the faces inside. Result: edges (along the line).
-   *  @example {"closed":true,"object":"box","op":"knife","points":[[-0.2,0.5,-0.2],[0.2,0.5,-0.2],[0,0.5,0.2]]} */
+  /** Cuts faces along a closed line of points projected along direction, through every layer (Blender's Knife with Cut Through). Crossed edges are split; the line may pass through vertices, run along edges and cross itself. Selects the faces inside. Open lines, lines over the surface (no direction) and cuts of only what is in sight are not there yet: give direction, closed and through. Result: edges (along the line).
+   *  @example {"closed":true,"direction":[0,-1,0],"object":"box","op":"knife","points":[[-0.2,2,-0.2],[0.2,2,-0.2],[0,2,0.2]],"through":true} */
   export interface KnifeCommand {
     op: "knife";
     /** Object name. */
     object: string;
-    /** The line, 2 to 65536 points (3 if closed); over the surface each is moved to the nearest surface point. */
+    /** The line, 3 to 65536 points. */
     points: Vec3[];
-    /** Join the last point to the first and select the faces inside (over the surface: the smaller side). Default false. */
+    /** Join the last point to the first and select the faces inside. Must be true so far. Default false. */
     closed?: boolean;
-    /** Project the line along this viewing direction, e.g. [0,-1,0] from above. */
+    /** Project the line along this viewing direction, e.g. [0,-1,0] from above. Must be given so far. */
     direction?: Vec3;
-    /** With direction: cut hidden and back faces too. Default false. */
+    /** Cut hidden and back faces too. Must be true so far. Default false. */
     through?: boolean;
-    /** A line ending inside a face is trimmed back to its last crossing, extended straight on to the face's outline, or left there and joined to the outline by a helper edge. Default "trim". */
-    ends?: "trim" | "extend" | "join";
-    /** Vertices and edges this close to the line are on it. Default: 5 millionths of the object's size; never less than the coordinates' rounding. Range >= 0, <= 1000000000. */
+    /** Vertices and edges this close to the line are on it. Default: 5 millionths of the object's size; never less than four rounding steps of the vertices' scene coordinates (about 0.00005 at 100 from the origin, 0.015 at 30,000). Range >= 0, <= 1000000000. */
     threshold?: number;
   }
-  /** Cuts an object along another object's outline seen along a direction (Blender's Knife Project): an open cutter's border, a closed one's silhouette. Selects the faces inside the outline; the cutter stays. Result: edges (along the outline).
+  /** Cuts an object through every layer along another object's outline seen along a direction (Blender's Knife Project): an open cutter's border, a closed one's silhouette. Selects the faces inside the outline; the cutter stays. Result: edges (along the outline).
    *  @example {"cutter":"window","direction":[0,0,-1],"object":"door","op":"knife_project","through":true} */
   export interface KnifeProjectCommand {
     op: "knife_project";
@@ -3746,7 +3744,7 @@ declare module "meshforge" {
     cutter: string;
     /** Viewing direction, e.g. [0,-1,0] from above. */
     direction: Vec3;
-    /** Cut every layer, not just the visible one. Default false. */
+    /** Cut every layer. Must be true so far: cutting only what is in sight is not there yet. Default false. */
     through?: boolean;
     /** As in knife. Range >= 0, <= 1000000000. */
     threshold?: number;

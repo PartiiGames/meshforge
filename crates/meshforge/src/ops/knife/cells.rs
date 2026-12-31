@@ -1,7 +1,7 @@
 //! Splitting faces along the bits of a line: what the line is in each
 //! triangle of a face is worked out exactly, in whole numbers, and gives a
-//! net of small cells that fills the face. Joining cells wherever the line
-//! does not run gives the parts. Nothing can leave a triangle and cells are
+//! net of small cells that fills the face. Joining cells wherever both are on
+//! the same side of the line gives the parts. Nothing can leave a triangle and cells are
 //! only ever joined, so whatever the line does the parts fill the face, and
 //! a count taken from the same net is the number of faces the cut leaves.
 //!
@@ -16,57 +16,29 @@ use super::super::util::dup_face;
 use super::cross::{crossings, triangles, Edge, P};
 use super::fan::{pos64, unit, vcross, vdot, vlen, vlerp, vnear, vsub, At, Bit, Fan, Run, N, V};
 use super::index::Segments;
-use super::project::{Hidden, Sides, FAR};
-use super::{KnifeEnds, KnifeError, KnifeResult, Work};
+use super::project::Sides;
+use super::{KnifeError, KnifeResult, Work};
 use crate::handles::{EdgeId, FaceId, HalfEdgeId, VertId};
 use crate::hash::FxHashMap;
 use crate::math::{Point3, Scalar};
 use crate::mesh::{Mesh, NONE};
-use std::collections::{hash_map::Entry, VecDeque};
 
 /// A face and the bits of the line in it.
 pub(super) struct Cut {
     pub(super) fan: Fan,
     pub(super) bits: Vec<Bit>,
-    /// Where an open line begins and ends in it, as far as it does.
-    pub(super) tips: Vec<Tip>,
-}
-
-/// An end of an open line.
-#[derive(Clone, Copy)]
-pub(super) struct Tip {
-    pub(super) p: V,
-    /// The way on from there, in the plane through the line along `up`.
-    pub(super) on: V,
-    pub(super) up: V,
-}
-
-/// Where a line may stop (but for its own two ends, if it has them).
-pub(super) enum Stop<'a> {
-    /// Nowhere: an open line over the surface.
-    Open,
-    /// Nowhere: a closed one, which is whole in the cuts.
-    Shut,
-    /// Anywhere on an open border: an open line seen along a direction.
-    Border,
-    /// At open borders: a closed line seen along a direction, whole in the
-    /// cuts. It runs wherever what is beside it is on different sides.
-    Sides(&'a Sides<'a>),
 }
 
 /// Splits `mesh` along `cuts` (`inside` of the result has the parts of the
-/// faces cut, and only with [`Stop::Sides`]), and names the edges the line
-/// runs along an odd number of times, and between what heights over their
-/// plane the faces of `inside` were. A refused cut leaves the mesh as it was.
+/// faces cut). A refused cut leaves the mesh as it was.
 pub(super) fn apply(
     mesh: &mut Mesh,
     cuts: Vec<Cut>,
     thr: f64,
-    ends: KnifeEnds,
-    stop: &Stop,
+    sides: &Sides,
     work: &mut Work,
-) -> Result<(KnifeResult, Vec<EdgeId>, Vec<f64>), KnifeError> {
-    Ok(Plan::new(mesh, cuts, thr, ends, stop, work)?.cut(mesh))
+) -> Result<KnifeResult, KnifeError> {
+    Ok(Plan::new(mesh, cuts, thr, sides, work)?.cut(mesh))
 }
 
 /// How many faces cutting along `cuts` leaves.
@@ -74,61 +46,11 @@ pub(super) fn count_faces(
     mesh: &Mesh,
     cuts: Vec<Cut>,
     thr: f64,
-    ends: KnifeEnds,
-    stop: &Stop,
+    sides: &Sides,
 ) -> Result<u64, KnifeError> {
-    let plan = Plan::new(mesh, cuts, thr, ends, stop, &mut Work::new())?;
+    let plan = Plan::new(mesh, cuts, thr, sides, &mut Work::new())?;
     let more = plan.faces.iter().map(|x| x.1.cells.len() as u64 - 1);
     Ok(mesh.num_faces() as u64 + more.sum::<u64>())
-}
-
-impl Parts {
-    /// See [`Plan::encloses`]: the smaller of the two sides of the line in this
-    /// face.
-    fn encloses(&self) -> f64 {
-        let net = &self.net;
-        let part = |d: u32| {
-            let mut c = net.cell[d as usize];
-            while net.up[c as usize] != c {
-                c = net.up[c as usize];
-            }
-            c
-        };
-        // Which parts are beside each other, and whether the line is between.
-        let mut two: Vec<(u32, u32, bool)> = Vec::new();
-        let mut round: FxHashMap<u32, u32> = FxHashMap::default();
-        for d in (0..net.from.len() as u32).filter(|&d| !net.dead[d as usize]) {
-            let twin = net.twin[d as usize];
-            let odd = net.line[d as usize] && net.run[d as usize].odd;
-            round.insert(part(d), d);
-            if twin != NONE {
-                two.push((part(d), part(twin), odd));
-            }
-        }
-        two.sort_unstable();
-        let mut side: FxHashMap<u32, bool> = FxHashMap::default();
-        let mut area = [0.0; 2];
-        for &d in &self.cells {
-            let mut open = vec![(part(d), false)];
-            let mut own = [0.0; 2];
-            while let Some((c, s)) = open.pop() {
-                if side.insert(c, s).is_some() {
-                    continue;
-                }
-                let p: Vec<V> = net.around(round[&c]).collect();
-                let n = (1..p.len().max(2) - 1).fold([0.0; 3], |n: V, i| {
-                    let x = vcross(vsub(p[i], p[0]), vsub(p[i + 1], p[0]));
-                    std::array::from_fn(|k| n[k] + x[k])
-                });
-                own[usize::from(s)] += 0.5 * vlen(n);
-                let first = two.partition_point(|x| x.0 < c);
-                let next = two[first..].iter().take_while(|x| x.0 == c);
-                open.extend(next.map(|x| (x.1, s ^ x.2)));
-            }
-            area = [0, 1].map(|k| area[k] + own[k]);
-        }
-        area[0].min(area[1])
-    }
 }
 
 /// Points of the line on one edge or diagonal that become one.
@@ -191,7 +113,7 @@ thread_local! {
 }
 
 /// All a cut will do, worked out before the mesh is touched.
-pub(super) struct Plan {
+struct Plan {
     /// By edge and place on it.
     splits: Vec<Split>,
     faces: Vec<(Fan, Parts)>,
@@ -202,19 +124,13 @@ pub(super) struct Plan {
 }
 
 impl Plan {
-    pub(super) fn new(
+    fn new(
         mesh: &Mesh,
-        mut cuts: Vec<Cut>,
+        #[cfg_attr(not(test), allow(unused_mut))] mut cuts: Vec<Cut>,
         thr: f64,
-        ends: KnifeEnds,
-        stop: &Stop,
+        sides: &Sides,
         work: &mut Work,
     ) -> Result<Plan, KnifeError> {
-        if ends == KnifeEnds::Extend {
-            for c in &mut cuts {
-                extend(mesh, c, thr, work)?;
-            }
-        }
         #[cfg(test)]
         if let Some((true, k)) = SPOIL.get().filter(|_| !super::check::ALONE.get()) {
             let all = cuts.iter().map(|c| c.bits.len()).sum::<usize>().max(1);
@@ -248,49 +164,15 @@ impl Plan {
             nets.push(Net::new(mesh, c, &splits, thr, work)?);
         }
         let past = (mesh.v_he.len() + splits.len()) as u32;
-        let ran = |nets: &[(Net, Vec<Vec<u32>>, Vec<Edge<Run>>)]| -> Vec<[u32; 2]> {
-            let all = nets.iter().flat_map(|x| &x.2);
-            all.filter(|x| x.1.ran).map(|x| x.0).collect()
-        };
-        let before = cfg!(debug_assertions).then(|| ran(&nets));
-        let (inside, unsure) = match stop {
-            Stop::Sides(sides) => by_sides(mesh, &cuts, &mut nets, sides),
-            _ => {
-                let unsure = drop_links(&mut nets, past, mesh, &splits, stop, thr);
-                (Vec::new(), unsure)
-            }
-        };
-        if let Some(before) = before {
-            let same = || before == ran(&nets);
-            assert!(
-                matches!(stop, Stop::Sides(_)) || same(),
-                "links changed the line"
-            );
-            // The links joined all odd nodes in pairs, so the names of each
-            // end of the line were met an even number of times together, and
-            // every other node by itself. It may stop at an open border.
+        let (inside, unsure) = by_sides(mesh, &cuts, &mut nets, sides);
+        if cfg!(debug_assertions) {
+            // It may stop at an open border.
             let border = border(mesh, &splits);
             let mut odd = odd_nodes(&nets, past);
-            let shut = matches!(stop, Stop::Shut);
-            odd.retain(|&v| shut || v >= past || !rim(mesh, &border, v));
-            let sides = matches!(stop, Stop::Sides(s) if s.whole);
-            let whole = shut || sides;
-            assert!(!whole || odd.is_empty(), "the line stops at {odd:?}");
+            odd.retain(|&v| v >= past || !rim(mesh, &border, v));
+            assert!(!sides.whole || odd.is_empty(), "the line stops at {odd:?}");
         }
-        let (goes_on, hidden) = match stop {
-            Stop::Sides(sides) => (&sides.goes_on[..], sides.hidden),
-            _ => (&[][..], None),
-        };
-        if !matches!(stop, Stop::Sides(_)) {
-            book_once(&mut nets);
-        }
-        let (doubled, spurs) = drop_spurs(&mut nets, past, mesh, &splits, goes_on, thr);
-        // (Once it is joined and what hangs loose is gone.)
-        if let Some(hidden) = hidden {
-            for (net, _, line) in &mut nets {
-                keep_seen(net, line, hidden);
-            }
-        }
+        let (doubled, spurs) = drop_spurs(&mut nets, past, mesh, &splits, &sides.goes_on, thr);
         #[cfg(test)]
         if let Some((false, k)) = SPOIL.get().filter(|_| !super::check::ALONE.get()) {
             let some = nets.iter().filter(|x| !x.2.is_empty()).count().max(1);
@@ -300,28 +182,22 @@ impl Plan {
             }
         }
         let mut faces = Vec::with_capacity(cuts.len());
-        let mut inside = inside.into_iter();
-        for (c, (mut net, cells, line)) in cuts.into_iter().zip(nets) {
+        for ((c, (mut net, cells, line)), own) in cuts.into_iter().zip(nets).zip(inside) {
             net.connect(&cells, &line);
-            let mut parts = net.parts(mesh, ends, work)?;
-            if let Some(cells) = inside.next() {
-                // (Where a hidden piece was left out a part has both: how far
-                // each goes from the line.)
-                let mut most = vec![[-1.0f64; 2]; cells.len()];
-                for (mut c, (own, off)) in cells.into_iter().enumerate() {
-                    while parts.net.up[c] as usize != c {
-                        c = parts.net.up[c] as usize;
-                    }
-                    let most = &mut most[c][usize::from(own)];
-                    *most = most.max(off);
+            let mut parts = net.parts(mesh, work)?;
+            // (All of a part is on one side of the line.)
+            let mut all = vec![true; cells.len()];
+            for (mut c, own) in own.into_iter().enumerate() {
+                while parts.net.up[c] as usize != c {
+                    c = parts.net.up[c] as usize;
                 }
-                let own = parts.cells.iter().map(|&d| parts.net.cell(d));
-                let is_in = |[out, own]: [f64; 2]| own > out && out <= FAR * thr;
-                parts.inside = own.map(|c| is_in(most[c as usize])).collect();
+                all[c] &= own;
             }
+            let own = parts.cells.iter().map(|&d| parts.net.cell(d));
+            parts.inside = own.map(|c| all[c as usize]).collect();
             faces.push((c.fan, parts));
         }
-        if spurs || hidden.is_some() {
+        if spurs {
             leave_out(&mut splits, &mut faces, mesh.v_he.len() as u32);
         }
         Ok(Plan {
@@ -332,20 +208,12 @@ impl Plan {
         })
     }
 
-    /// The least a closed line can enclose, whichever side of it is inside. What it cuts out of the faces it runs
-    /// through is looked at, each by itself: an enclosed face it runs round
-    /// counts for nothing.
-    pub(super) fn encloses(&self) -> f64 {
-        self.faces.iter().map(|x| x.1.encloses()).sum()
-    }
-
-    pub(super) fn cut(self, mesh: &mut Mesh) -> (KnifeResult, Vec<EdgeId>, Vec<f64>) {
+    fn cut(self, mesh: &mut Mesh) -> KnifeResult {
         let mut res = KnifeResult {
             unsure: self.unsure,
             doubled: self.doubled,
             ..Default::default()
         };
-        let mut odd = Vec::new();
         let size = (mesh.bounding_box()).map_or(0.0, |b| {
             (0..3).fold(0.0f64, |s, k| s.max((b.max[k] - b.min[k]) as f64))
         });
@@ -364,192 +232,12 @@ impl Plan {
                 res.new_vertices.push(VertId(m));
             }
         }
-        let mut bent = Vec::new();
         for (fan, parts) in &self.faces {
-            parts.cut(mesh, fan, 0.01 * size, &mut res, &mut odd);
-            bent.resize(res.inside.len(), parts.net.bent);
+            parts.cut(mesh, fan, 0.01 * size, &mut res);
         }
         res.cut_edges.sort_unstable();
         res.cut_edges.dedup();
-        // (Along an edge of the mesh each of its two faces may count one.)
-        odd.sort_unstable();
-        let odd = odd.chunk_by(|a, b| a == b);
-        let odd = odd.filter(|x| x.len() % 2 == 1).map(|x| x[0]).collect();
-        (res, odd, bent)
-    }
-}
-
-/// Keeps of the links (see [`Run::link`]) those needed, over all faces: the
-/// line meets a point an odd number of times if it stops there, and a link
-/// counts once more where that joins two such points. On an open border it may
-/// (see [`Stop`]). Vertices of the mesh, new ones too, have ids below `past`.
-/// Returns in how many places there was more than one way to join them, and
-/// not all within what the line may be moved by.
-fn drop_links(
-    nets: &mut [(Net, Vec<Vec<u32>>, Vec<Edge<Run>>)],
-    past: u32,
-    mesh: &Mesh,
-    splits: &[Split],
-    stop: &Stop,
-    thr: f64,
-) -> usize {
-    if nets.iter().all(|x| x.2.iter().all(|x| !x.1.link)) {
-        return 0;
-    }
-    // Nodes by one id each, over all faces.
-    let mut from = past;
-    let (mut links, mut own, mut long) = (Vec::new(), Vec::new(), Vec::new());
-    let mut place: FxHashMap<u32, u32> = FxHashMap::default();
-    let id = |net: &Net, from: u32, x: u32| match net.verts.get(x as usize) {
-        Some(&v) => v,
-        None => from + x,
-    };
-    for (f, (net, _, line)) in nets.iter().enumerate() {
-        for (i, (e, _)) in line.iter().enumerate().filter(|x| x.1 .1.link) {
-            let [a, b] = e.map(|x| net.nodes[x as usize].p);
-            long.push(vlen(vsub(a, b)) > 4.0 * thr);
-            let e = e.map(|x| {
-                let n = place.len() as u32;
-                *place.entry(id(net, from, x)).or_insert(n)
-            });
-            links.push(e);
-            own.push([f, i]);
-        }
-        from += net.nodes.len() as u32;
-    }
-    let mut odd = vec![false; place.len()];
-    let mut from = past;
-    for (net, _, line) in nets.iter() {
-        for x in (line.iter().filter(|x| x.1.odd)).flat_map(|x| x.0) {
-            if let Some(&k) = place.get(&id(net, from, x)) {
-                odd[k as usize] ^= true;
-            }
-        }
-        from += net.nodes.len() as u32;
-    }
-    let mut free = vec![false; odd.len()];
-    let mut edge = vec![false; odd.len()];
-    if matches!(stop, Stop::Border) {
-        place
-            .iter()
-            .for_each(|(&v, &k)| edge[k as usize] = v < past);
-        let border = border(mesh, splits);
-        for (&v, &k) in place.iter().filter(|x| *x.0 < past) {
-            free[k as usize] = rim(mesh, &border, v);
-            odd[k as usize] &= !free[k as usize];
-        }
-    }
-    let (keep, unsure) = pair_up(odd, &links, &long, &free, &edge);
-    for ([f, i], _) in own.iter().zip(keep).filter(|x| x.1) {
-        let run = &mut nets[*f].2[*i].1;
-        run.odd = !run.odd;
-    }
-    for (_, _, line) in nets {
-        line.iter_mut().for_each(|x| x.1.link = false);
-        line.retain(|x| x.1.ran || x.1.odd);
-    }
-    unsure
-}
-
-/// Which of the links join the `odd` nodes in pairs, and one left over with
-/// the nearest `free` one: or else, as an end of the line, with one on an
-/// `edge`, where the triangle it was met in may not have that. And how often
-/// others could have done that too, a `long` one among them: links in a ring,
-/// or a second free node.
-fn pair_up(
-    mut odd: Vec<bool>,
-    links: &[[u32; 2]],
-    long: &[bool],
-    free: &[bool],
-    edge: &[bool],
-) -> (Vec<bool>, usize) {
-    let mut at: Vec<Vec<(u32, usize)>> = vec![Vec::new(); odd.len()];
-    for (k, e) in links.iter().enumerate() {
-        at[e[0] as usize].push((e[1], k));
-        at[e[1] as usize].push((e[0], k));
-    }
-    // A tree from every such point; of its links those with an odd number of
-    // them beyond.
-    let mut keep = vec![false; links.len()];
-    let mut unsure = 0;
-    let mut seen = vec![false; odd.len()];
-    for root in 0..odd.len() as u32 {
-        if !odd[root as usize] || seen[root as usize] {
-            continue;
-        }
-        seen[root as usize] = true;
-        let mut tree = vec![(root, root, 0)];
-        let mut k = 0;
-        while k < tree.len() {
-            let x = tree[k].0;
-            for &(y, link) in &at[x as usize] {
-                if !seen[y as usize] {
-                    seen[y as usize] = true;
-                    tree.push((y, x, link));
-                }
-            }
-            k += 1;
-        }
-        // (Every link is met from both its ends.)
-        let all = || tree.iter().flat_map(|x| &at[x.0 as usize]);
-        let ring = all().count() / 2 >= tree.len();
-        let left = tree.iter().filter(|x| odd[x.0 as usize]).count() % 2 == 1;
-        let ends = tree.iter().filter(|x| free[x.0 as usize]).count();
-        unsure += usize::from((ring || left && ends > 1) && all().any(|x| long[x.1]));
-        // (One that is on an edge itself stays there.)
-        let near = |of: &[bool]| tree.iter().position(|x| of[x.0 as usize]);
-        let own = (tree.iter()).position(|x| odd[x.0 as usize] && edge[x.0 as usize]);
-        let end = near(free).or(own).or_else(|| near(edge));
-        for &(x, up, link) in tree[1..].iter().rev() {
-            if odd[x as usize] {
-                keep[link] = true;
-                odd[up as usize] ^= true;
-            }
-        }
-        // One is left over: on to there.
-        if let Some(mut k) = end.filter(|_| odd[root as usize]) {
-            while k > 0 {
-                let (_, up, link) = tree[k];
-                keep[link] = !keep[link];
-                k = tree[..k].iter().rposition(|x| x.0 == up).unwrap_or(0);
-            }
-        }
-    }
-    (keep, unsure)
-}
-
-/// Has what the line runs along an edge of the mesh in the first of its two
-/// faces alone, however often in each: there and back may be once in either,
-/// which neither can tell. (What [`by_sides`] finds both have.)
-fn book_once(nets: &mut [(Net, Vec<Vec<u32>>, Vec<Edge<Run>>)]) {
-    let mut had: FxHashMap<[u32; 2], [usize; 2]> = FxHashMap::default();
-    for f in 0..nets.len() {
-        let (first, rest) = nets.split_at_mut(f);
-        let (net, _, line) = &mut rest[0];
-        let n = net.ring.len();
-        for i in 0..n {
-            let two = [net.ring[i], net.ring[(i + 1) % n]];
-            let e = [two[0].min(two[1]), two[0].max(two[1])];
-            let Ok(k) = line.binary_search_by_key(&e, |x| x.0) else {
-                continue;
-            };
-            let [a, b] = two.map(|x| net.verts[x as usize]);
-            match had.entry([a.min(b), a.max(b)]) {
-                Entry::Occupied(at) if at.get()[0] < f => {
-                    let [g, j] = *at.get();
-                    let run = std::mem::replace(&mut line[k].1, Run::LINK);
-                    let to = &mut first[g].2[j].1;
-                    (to.ran, to.odd) = (to.ran || run.ran, to.odd != run.odd);
-                }
-                Entry::Occupied(_) => {}
-                Entry::Vacant(at) => {
-                    at.insert([f, k]);
-                }
-            }
-        }
-    }
-    for (_, _, line) in nets {
-        line.retain(|x| x.1.ran || x.1.odd);
+        res
     }
 }
 
@@ -641,7 +329,7 @@ fn drop_spurs(
 }
 
 /// Leaves out the new points on edges that no face has a use for: those where
-/// only hidden or hanging pieces of the line would have met the edge. In a face one is
+/// only hanging pieces of the line would have met the edge. In a face one is
 /// of use if a part has a side there, or the line stops there on the edge.
 fn leave_out(splits: &mut Vec<Split>, faces: &mut [(Fan, Parts)], old: u32) {
     let new = splits.iter().filter(|s| s.vert >= old).count();
@@ -688,76 +376,7 @@ fn leave_out(splits: &mut Vec<Split>, faces: &mut [(Fan, Parts)], old: u32) {
     }
 }
 
-/// Keeps the pieces of a closed line in a face that are in sight: each whole,
-/// from the face's outline or a crossing to the next, if at least half of it
-/// is.
-fn keep_seen(net: &Net, line: &mut Vec<Edge<Run>>, hidden: &Hidden) {
-    let n = net.ring.len();
-    let mut rim: Vec<[u32; 2]> = (0..n)
-        .map(|i| [net.ring[i], net.ring[(i + 1) % n]])
-        .map(|[a, b]| [a.min(b), a.max(b)])
-        .collect();
-    rim.sort_unstable();
-    let edge: Vec<bool> = (line.iter())
-        .map(|x| rim.binary_search(&x.0).is_ok())
-        .collect();
-    let mut at: Vec<(u32, u32)> = (0..)
-        .zip(line.iter())
-        .filter(|x: &(u32, _)| !edge[x.0 as usize])
-        .flat_map(|(k, x)| x.0.map(|v| (v, k)))
-        .collect();
-    at.sort_unstable();
-    let on = |x: u32| {
-        let first = at.partition_point(|a| a.0 < x);
-        let rest = &at[first..];
-        &rest[..rest.partition_point(|a| a.0 == x)]
-    };
-    let mut done = vec![false; line.len()];
-    let mut keep = vec![false; line.len()];
-    for k in 0..line.len() {
-        if done[k] {
-            continue;
-        }
-        done[k] = true;
-        let mut way = vec![k];
-        // Its nodes, from end to end.
-        let mut at = VecDeque::from(line[k].0);
-        for (back, mut x) in (0..).zip(line[k].0).filter(|_| !edge[k]) {
-            while !net.is_outline(x) {
-                let &[(_, a), (_, b)] = on(x) else { break };
-                let next = if done[a as usize] { b } else { a } as usize;
-                if done[next] {
-                    break;
-                }
-                done[next] = true;
-                way.push(next);
-                let [a, b] = line[next].0;
-                x = if a == x { b } else { a };
-                match back {
-                    0 => at.push_front(x),
-                    _ => at.push_back(x),
-                }
-            }
-        }
-        let mut at: Vec<V> = (at.iter()).map(|&x| net.nodes[x as usize].p).collect();
-        let n = at.len() - 1;
-        if n > 1 && at[0] == at[n] {
-            // (Round and round it starts at the least of them, by place.)
-            at.pop();
-            let first = (0..n).fold(0, |m, i| if at[i] < at[m] { i } else { m });
-            at.rotate_left(first);
-            at.push(at[0]);
-        }
-        let see = hidden.half_of_line(&at);
-        for k in way {
-            keep[k] = see;
-        }
-    }
-    let mut keep = keep.into_iter();
-    line.retain(|_| keep.next() == Some(true));
-}
-
-/// Where a closed line seen along a direction runs: along every edge of the
+/// Where the closed line runs: along every edge of the
 /// nets, and of the mesh, that has the inside of it on one side alone. What
 /// the line cuts the faces into has one side each, asked of the outline, so
 /// it has no gaps or ends, whatever was near what, and `inside` is the same
@@ -771,7 +390,7 @@ fn by_sides(
     cuts: &[Cut],
     nets: &mut [(Net, Vec<Vec<u32>>, Vec<Edge<Run>>)],
     sides: &Sides,
-) -> (Vec<Vec<(bool, f64)>>, usize) {
+) -> (Vec<Vec<bool>>, usize) {
     let mut inside = Vec::with_capacity(nets.len());
     let mut unsure = 0;
     // Every stretch of the outlines by the edge it is on: its side here, and
@@ -817,16 +436,15 @@ fn by_sides(
             both[k][usize::from(is_in)] |= sure;
         }
         unsure += both.iter().filter(|x| **x == [true; 2]).count();
-        let own: Vec<(bool, f64)> = (0..cells.len() as u32)
-            .map(|c| best[top(&mut of, c) as usize])
-            .map(|(off, is_in)| (is_in, off))
+        let own: Vec<bool> = (0..cells.len() as u32)
+            .map(|c| best[top(&mut of, c) as usize].1)
             .collect();
         let at = |e: [u32; 2]| two.partition_point(|x| x.0 < e);
         line.retain_mut(|(e, run)| {
             let k = at(*e);
             // (Those of the outline follow, with the face over there.)
             let parts = match two.get(k + 1).filter(|x| x.0 == *e) {
-                Some(x) => own[two[k].1 as usize].0 != own[x.1 as usize].0,
+                Some(x) => own[two[k].1 as usize] != own[x.1 as usize],
                 None => false,
             };
             *run = Run {
@@ -846,7 +464,7 @@ fn by_sides(
             }
             let [a, b] = two_ends.map(|x| net.verts[x as usize]);
             let k = at([two_ends[0].min(two_ends[1]), two_ends[0].max(two_ends[1])]);
-            let own = own[two[k].1 as usize].0;
+            let own = own[two[k].1 as usize];
             ring.push(((e, [a.min(b), a.max(b)]), own, [f, i]));
         }
         inside.push(own);
@@ -867,8 +485,7 @@ fn by_sides(
         let line = &mut nets[f].2;
         match (line.binary_search_by_key(&ends, |x| x.0), other) {
             (Ok(k), Some(other)) => line[k].1.odd = own != other,
-            // (On an open border, or beside a face that faces away if those
-            // are not cut, it runs along that.)
+            // (On an open border it runs along that.)
             (Ok(k), None) => line[k].1.odd = true,
             (Err(k), Some(other)) if own != other => line.insert(k, (ends, Run::ODD)),
             _ => {}
@@ -912,113 +529,6 @@ fn odd_nodes(nets: &[(Net, Vec<Vec<u32>>, Vec<Edge<Run>>)], past: u32) -> Vec<u3
 fn place(mesh: &Mesh, s: &Split) -> Point3 {
     let [a, b] = [0, 1].map(|k| pos64(mesh, mesh.he[2 * s.e as usize + k].from));
     vlerp(a, b, s.t as f64 / N as f64).map(|x| x as f32)
-}
-
-/// Carries each end of the line inside the face straight on to its outline, the
-/// way it was drawn. An end on another piece (a line back at its first point)
-/// is not loose.
-///
-/// The end may have several names, a rounding step or a snapping distance
-/// apart, and one piece may be there twice: along a diagonal both triangles
-/// have it. So pieces with both ends at the end's place count for nothing, and
-/// neither does the piece itself, again. Nor does the last piece say which way
-/// the line goes: it can be as short as the snapping distance.
-fn extend(mesh: &Mesh, c: &mut Cut, thr: f64, work: &mut Work) -> Result<(), KnifeError> {
-    let fan = &c.fan;
-    // (One on a diagonal, as the middle of a square is, is inside, too.)
-    let key = |k: u32, x: At| match x {
-        At::In { key, .. } => Some((k, key)),
-        At::Wire { w, t } if !fan.is_edge(w) => Some((u32::MAX - w, t as u32)),
-        _ => None,
-    };
-    let point = |k: u32, x: At| fan.point(mesh, k as usize, x);
-    let normal = |k: u32| {
-        let [a, b, c] = fan.tris[k as usize].map(|c| fan.corner(mesh, c));
-        unit(vcross(vsub(b, a), vsub(c, a)))
-    };
-    let mut done = Vec::new();
-    let mut add = Vec::new();
-    for b in c.bits.iter().filter(|b| b.run.ran) {
-        for (x, y) in [(b.a, b.b), (b.b, b.a)] {
-            let Some(id) = key(b.tri, x).filter(|id| !done.contains(id)) else {
-                continue;
-            };
-            let p = point(b.tri, x);
-            work.step(c.tips.len())?;
-            // (Any other point of the line may have one name in one triangle
-            // and another in the next: it ends in neither.)
-            let tip = (c.tips.iter())
-                .map(|t| (vlen(vsub(t.p, p)), t))
-                .min_by(|a, b| a.0.total_cmp(&b.0))
-                .filter(|t| t.0 <= 2.0 * thr);
-            let here = |k: u32, x: At| vlen(vsub(point(k, x), p)) <= thr;
-            let Some((_, tip)) = tip.filter(|_| !here(b.tri, y)) else {
-                continue;
-            };
-            let two = match x {
-                At::Wire { w, .. } => fan.at[w as usize],
-                _ => [b.tri; 2],
-            };
-            work.step(12 * c.bits.len())?;
-            // (Under another name it is on the outline, where a diagonal lies
-            // along that.)
-            let there = |k: u32, z: At| key(k, z).is_none() && here(k, z);
-            if (c.bits.iter()).any(|o| there(o.tri, o.a) || there(o.tri, o.b)) {
-                continue;
-            }
-            if c.bits.iter().any(|o| {
-                let same = [(o.a, o.b), (o.b, o.a)].contains(&(x, y));
-                let near = || {
-                    let [a, b] = [o.a, o.b].map(|x| point(o.tri, x));
-                    vnear(a, b, p).1 <= thr
-                };
-                let on = o.run.ran && two.contains(&o.tri) && !same;
-                on && near() && !(here(o.tri, o.a) && here(o.tri, o.b))
-            }) {
-                continue;
-            }
-            done.push(id);
-            let plane = vcross(tip.on, tip.up);
-            let step = |k: u32, x: At| {
-                let d = vcross(normal(k), plane);
-                let d = d.map(|v| if vdot(d, tip.on) < 0.0 { -v } else { v });
-                // (One along the outline is stepped over: which way it faces
-                // means nothing.)
-                match fan.narrow(mesh, k as usize, thr) {
-                    true => fan.beside(mesh, k as usize, x, point(k, x)),
-                    false => fan.onward(mesh, k as usize, x, d, thr),
-                }
-            };
-            // Of the triangles here it goes on in the one with most ahead.
-            let ahead = |k: u32| {
-                let to = step(k, x).map(|to| vdot(vsub(point(k, to), p), tip.on));
-                to.unwrap_or(0.0)
-            };
-            let mut k = two[usize::from(ahead(two[1]) > ahead(two[0]))];
-            if ahead(k) <= 0.0 {
-                continue;
-            }
-            let mut at = x;
-            for _ in 0..fan.tris.len() + 4 {
-                let Some(to) = step(k, at) else { break };
-                add.push(Bit {
-                    tri: k,
-                    a: at,
-                    b: to,
-                    run: Run::ODD,
-                });
-                let At::Wire { w, .. } = to else { break };
-                if fan.is_edge(w) {
-                    break;
-                }
-                let two = fan.at[w as usize];
-                k = two[usize::from(two[0] == k)];
-                at = to;
-            }
-        }
-    }
-    c.bits.extend(add);
-    Ok(())
 }
 
 /// What a node of the net is.
@@ -1419,10 +929,9 @@ impl Net {
         })
     }
 
-    /// Takes away loose ends of the line (with [`KnifeEnds::Join`] only
-    /// stubs and what it takes there and back). Returns how many, how many of
+    /// Takes away loose ends of the line. Returns how many, how many of
     /// those it takes there and back, and how many stubs.
-    fn trim(&mut self, ends: KnifeEnds) -> [usize; 3] {
+    fn trim(&mut self) -> [usize; 3] {
         let mut trimmed = [0; 3];
         let lines =
             |s: &Net, x: u32| -> Vec<u32> { s.darts(x).filter(|&d| s.line[d as usize]).collect() };
@@ -1445,9 +954,6 @@ impl Net {
             // An end a hair past an edge is as good as on it.
             let stub = len <= self.thr;
             let odd = run.iter().any(|&d| self.run[d as usize].odd);
-            if ends == KnifeEnds::Join && !stub && odd {
-                continue;
-            }
             match (odd, stub) {
                 (true, true) => trimmed[2] += 1,
                 (true, false) => trimmed[0] += 1,
@@ -1636,8 +1142,8 @@ impl Net {
     }
 
     /// Joins the cells the line does not part.
-    fn parts(mut self, mesh: &Mesh, ends: KnifeEnds, work: &mut Work) -> Result<Parts, KnifeError> {
-        let trimmed = self.trim(ends);
+    fn parts(mut self, mesh: &Mesh, work: &mut Work) -> Result<Parts, KnifeError> {
+        let trimmed = self.trim();
         // First those to nodes that go with them, then those of cells narrower
         // than the threshold, then the longest: what must stay, so that no
         // part has a hole, is short. A part of wide cells alone is wide: its
@@ -1942,14 +1448,7 @@ impl Parts {
 
     /// Splits the face. If its surface may move by over `much` that way, how
     /// far it does is looked up.
-    fn cut(
-        &self,
-        mesh: &mut Mesh,
-        fan: &Fan,
-        much: f64,
-        res: &mut KnifeResult,
-        odd: &mut Vec<EdgeId>,
-    ) {
+    fn cut(&self, mesh: &mut Mesh, fan: &Fan, much: f64, res: &mut KnifeResult) {
         let net = &self.net;
         res.trimmed += self.trimmed[0];
         res.doubled += self.trimmed[1];
@@ -1976,9 +1475,6 @@ impl Parts {
             let e = EdgeId(of[net.from[d as usize] as usize] >> 1);
             debug_assert!(of[net.from[d as usize] as usize] != NONE, "no such edge");
             res.cut_edges.push(e);
-            if net.run[d as usize].odd {
-                odd.push(e);
-            }
         }
         if self.cells.len() < 2 {
             if self.inside == [true] {
@@ -2020,9 +1516,6 @@ impl Parts {
                 let h = mesh.new_edge(a, b);
                 if on(d) {
                     res.cut_edges.push(EdgeId(h >> 1));
-                }
-                if on(d) && net.run[d as usize].odd {
-                    odd.push(EdgeId(h >> 1));
                 }
                 h
             };

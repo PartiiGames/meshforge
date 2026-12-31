@@ -217,9 +217,6 @@ def outline(p):
         n, r = int(p["points"]), float(p["radius"])
         return [(r * math.cos(2 * math.pi * (i + 0.3) / n) + 0.013, r * math.sin(2 * math.pi * (i + 0.3) / n) + 0.007)
                 for i in range(n)]
-    if p["shape"] == "zigzag":
-        n, r = int(p["points"]), float(p["radius"])
-        return [(-r + 2 * r * i / (n - 1), (0.31 if i % 2 else -0.27) * r) for i in range(n)]
     raise ValueError("unknown shape %r" % p["shape"])
 
 
@@ -391,7 +388,6 @@ OPS = {
     "edge_slide": {"default": EdgeSlide},
     "vertex_slide": {"default": VertexSlide},
     "proportional_move": {"default": Proportional},
-    "knife": {"default": Knife},
     "knife_project": {"default": Knife},
     "bridge_chains": {"default": BridgeChains},
     "bridge_curve": {"default": BridgeCurve},

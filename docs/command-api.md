@@ -6051,79 +6051,65 @@ ends) and `factor`; `edge_not_found`.
 
 ### knife
 
-(since 0.9.0) Cuts faces along a line of points, like Blender's Knife. Without
-`direction` the line runs over the surface: every point is moved to the
-nearest surface point, and between two points the cut goes straight on
-over the faces. With `direction` the line is projected as if drawn in that
-view, onto the visible faces, or with `"through":true` onto every layer.
-Crossed edges are split and crossed faces divided; the line may pass
-through vertices, run along edges, turn inside faces and cross itself
-(`threshold`: how close counts as on; default 5 millionths of the size).
-It is never less than four rounding steps of the mesh's coordinates, about
-0.00005 at 100 from the origin and 0.015 at 30,000; what counts is where the
-vertices are in the scene, which moving the object changes.
-A part of a face thinner than about eight times that may merge with the line.
-Without `through`, each piece of the line within a face is cut whole or not
-at all: a cut does not stop where something in front begins. Of an open line
-a piece is each straight stretch, and its middle must be in sight. Of a
-closed line, or a cutter's outline, a piece runs from the face's outline (or
-where the line crosses itself) to the next such place, bends included, and
-is cut if at least half its length is in sight. The faces inside are selected
-if at least half of each, as large as it looks, is in sight, but not a part
-that goes on outside the line where a hidden piece was not cut. Both are measured
-at some places: between 40% and 60% in sight it can go either way. Subdivide
-first where that is too coarse.
-An end inside a face is trimmed back to the last crossing; with
-`"ends":"extend"` it is carried straight on to the face's outline, and
-with `"join"` it stays where it is, joined to the outline by a helper edge.
-A stretch drawn there and back that hangs on the rest by one end (such as the
-way to a drawn point from which the line returns the same way) parts nothing
-and is left out, with a warning.
-`closed` joins the last point to the first and selects the faces inside
-(over the surface: the smaller side; a line with less on one side than its
-length times about six times `threshold` is refused, as it runs there and
-back, is all at one place or follows the object's border). A closed line inside one face cuts
-a hole in it, joined to the face's outline by helper edges, since a face
-has one outline. New vertices interpolate UVs, weights and shape keys;
-faces keep their material.
+(since 0.9.0) Cuts faces along a closed line of points, like Blender's Knife
+with Cut Through: the line is projected along `direction` as if drawn in that
+view, and every layer of the object is cut. Not there yet, and refused with
+`invalid_argument` on the field to set: a line over the surface (no
+`direction`), a cut of only what is in sight (no `"through":true`) and an open
+line (no `"closed":true`). For one straight cut across an object use
+[`bisect`](#bisect).
+
+Crossed edges are split and crossed faces divided; the line may pass through
+vertices, run along edges, turn inside faces and cross itself. The faces inside
+are selected: those the line goes round an odd number of times. A line closed
+inside one face cuts a hole in it, joined to the face's outline by helper
+edges, since a face has one outline. New vertices interpolate UVs, weights and
+shape keys; faces keep their material.
+
+`threshold` is how close to the line a vertex or an edge counts as on it.
+Default 5 millionths of the object's size, and never less than four rounding
+steps of the mesh's coordinates, about 0.00005 at 100 from the origin and 0.015
+at 30,000; what counts is where the vertices are in the scene, which moving the
+object changes. A part of a face thinner than about eight times that may merge
+with the line. A stretch drawn there and back parts nothing and is left out.
 
 ```json
 [
   {"op":"create_primitive","kind":"cube","name":"crate"},
-  {"op":"knife","object":"crate","points":[[-0.2,0.5,-0.2],[0.2,0.5,-0.2],[0,0.5,0.2]],"closed":true}
+  {"op":"knife","object":"crate","points":[[-0.2,2,-0.2],[0.2,2,-0.2],[0,2,0.2]],"direction":[0,-1,0],"closed":true,"through":true}
 ]
 ```
 
-```json
-{"op":"knife","object":"crate","points":[[-1,0.1,0],[1,0.2,0]],"direction":[0,0,-1],"through":true}
-```
-
 Result: `edges` along the line (new and existing), `new_vertices`,
-`new_faces`. Warnings: nothing cut; loose ends trimmed; stretches drawn there and back
-left out; how many parts are
-narrower than the snapping distance (slivers), with the remedy (for a small
-mesh far from the origin: move it nearer, cut, move it back); and by how
-much the surface of a bent face moved, if over 1% of the object's size: such
-a face is drawn as triangles, and its parts may be split into others, so
-`triangulate` it first to keep its surface; and in how many places it is
-not clear how the line goes on (as where faces seen edge-on join its pieces in
-more ways than one), so that a piece may be missing. A mesh so far from the origin that the
-rounding of its coordinates is an eighth of the snapping distance or more, and
-that distance over a thousandth of its size, is warned of with every cut, with how
-far off its points can be, in scene units: move it to the origin, cut, move it back. Errors: `invalid_argument` for `points` (fewer than 2, 3 when
-closed, over 65536, a closed line round nothing, a way over the surface that runs into an open
-border, or a line crossing faces over 1,048,576 or itself over 262,144
-times; also over about 10,000 separate outlines in one face, fewer if they
-are tangled or have loose ends to join: the steps a cut may take are limited,
-to a few seconds, and counted, so the same cut is refused everywhere), `direction` (zero), `through` without `direction`, `threshold`.
+`new_faces`. Warnings:
+
+- nothing was cut;
+- stretches drawn there and back were left out;
+- how many parts are narrower than the snapping distance (slivers), with the
+  remedy;
+- by how much the surface of a bent face moved, if over 1% of the object's
+  size: such a face is drawn as triangles, and its parts may be split into
+  others, so `triangulate` it first to keep its surface;
+- the mesh is so far from the origin that the rounding of its coordinates is
+  an eighth of the snapping distance or more, and that distance over a
+  thousandth of its size. Every such cut says how far off its points can be, in
+  scene units: move the object to the origin, cut, move it back.
+
+Errors: `invalid_argument` for `points` (fewer than 3, over 65536, or a line
+crossing faces over 1,048,576 or itself over 262,144 times; also over about
+10,000 separate outlines in one face, fewer if they are tangled: the steps a cut
+may take are limited, to a few seconds, and counted, so the same cut is
+refused everywhere), `direction` (missing or zero), `through` and `closed` (not
+true), `threshold`.
 
 ### knife_project
 
-(since 0.9.0) Cuts an object along another object's outline seen along `direction`,
-like Blender's Knife Project: an open cutter's border edges, a closed
-one's silhouette. `through` cuts every layer instead of only the visible
-one (piece by piece, each if at least half its length is in sight, as in `knife`). The faces inside the outline are selected (ready to extrude, tag or
-delete) and the cutter stays.
+(since 0.9.0) Cuts an object along another object's outline seen along
+`direction`, like Blender's Knife Project with Cut Through: an open cutter's
+border edges, a closed one's silhouette. Every layer is cut; `"through":true`
+has to be given, as cutting only what is in sight is not there yet. The faces
+inside the outline are selected (ready to extrude, tag or delete) and the cutter
+stays.
 
 ```json
 [
@@ -6136,8 +6122,8 @@ delete) and the cutter stays.
 
 Result as for `knife`. Errors: `object_not_found`; `invalid_argument` for
 `cutter` (the object itself, nothing to see from there, an outline narrower
-than the snapping distance, or one over
-65536 edges or as complex as `knife` refuses), `direction` and `threshold`.
+than the snapping distance, or one over 65536 edges or as complex as `knife`
+refuses), `direction`, `through` (not true) and `threshold`.
 
 ### bridge
 

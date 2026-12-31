@@ -7,8 +7,8 @@ use super::{finite3, Saved, Session};
 use crate::math::Scalar;
 use crate::mesh::Mesh;
 use crate::ops::{
-    knife_project, knife_project_mesh, knife_surface, KnifeError, KnifeOptions,
-    KnifeProjectOptions, KnifeResult, MAX_KNIFE_CROSSINGS, MAX_KNIFE_PIECES, MAX_KNIFE_POINTS,
+    knife_project, knife_project_mesh, KnifeError, KnifeProjectOptions, KnifeResult,
+    MAX_KNIFE_CROSSINGS, MAX_KNIFE_PIECES, MAX_KNIFE_POINTS,
 };
 
 const DIRECTION_HINT: &str = "the way you look, e.g. [0, -1, 0] from above";
@@ -19,8 +19,31 @@ const FAR: &str =
 /// The same where the threshold given is.
 const WIDE: &str = "the threshold is large for the mesh: give a smaller one, or none";
 
+/// A cut of a kind that is not there yet, by the field that asks for it.
+fn not_yet(field: &'static str) -> CommandError {
+    let (what, want, hint) = match field {
+        "direction" => (
+            "knife can't cut along the surface yet: give the direction to project the line along",
+            DIRECTION_HINT,
+            "with direction, \"through\":true and \"closed\":true the line is cut through the whole object",
+        ),
+        "through" => (
+            "cutting only what is in sight is not there yet: set \"through\":true, which cuts every layer",
+            "true",
+            "to cut one side only, separate its faces first and join them again after the cut",
+        ),
+        _ => (
+            "open lines are not there yet: set \"closed\":true, which joins the last point to the first",
+            "true",
+            "for one straight cut across the object use bisect",
+        ),
+    };
+    CommandError::invalid_with(field, what, want, hint)
+}
+
 fn knife_error(op: &str, e: KnifeError, remedy: Option<&str>) -> CommandError {
     match e {
+        KnifeError::NotYet(field) => not_yet(field),
         KnifeError::PointCount(n) if op == "knife_project" => CommandError::invalid_with(
             "cutter",
             format!("has an outline of {n} edges, at most {MAX_KNIFE_POINTS} are cut"),
@@ -30,29 +53,14 @@ fn knife_error(op: &str, e: KnifeError, remedy: Option<&str>) -> CommandError {
         KnifeError::TooComplex => CommandError::invalid_with(
             if op == "knife" { "points" } else { "cutter" },
             KnifeError::TooComplex.to_string(),
-            format!("at most {MAX_KNIFE_PIECES} pieces and {MAX_KNIFE_CROSSINGS} self-crossings, and in one face about 10,000 separate outlines (fewer if they are tangled or have loose ends to join)"),
+            format!("at most {MAX_KNIFE_PIECES} pieces and {MAX_KNIFE_CROSSINGS} self-crossings, and in one face about 10,000 separate outlines (fewer if they are tangled)"),
             "use a simpler line, or cut it in several steps",
         ),
         KnifeError::PointCount(n) => CommandError::invalid_with(
             "points",
-            format!("needs 2 to {MAX_KNIFE_POINTS} points (3 if closed), got {n}"),
-            format!("2..={MAX_KNIFE_POINTS} points"),
-            "the line runs from point to point; closed joins the last to the first",
-        ),
-        KnifeError::OffSurface(i) => CommandError::invalid_with(
-            "points",
-            format!("the way over the surface from point {i} to the next runs into an open border or a fold"),
-            "points joined over the surface",
-            match remedy {
-                Some(FAR) => "the mesh is far from the scene's origin for its size, so narrow parts of it may be lost: move it nearer, cut, move it back; or give direction to project the line instead",
-                _ => "add points in between, or give direction to project the line instead",
-            },
-        ),
-        KnifeError::NothingInside => CommandError::invalid_with(
-            "points",
-            "the closed line has next to nothing on one side: it runs there and back, is all at one place, or follows the object's border",
-            "a closed line round an area wider than about 12 snapping distances (threshold)",
-            "move the points apart, give a smaller threshold, or leave out closed to cut along the line once",
+            format!("needs 3 to {MAX_KNIFE_POINTS} points, got {n}"),
+            format!("3..={MAX_KNIFE_POINTS} points"),
+            "the line runs from point to point, and from the last to the first",
         ),
         KnifeError::TooSmall => CommandError::invalid_with(
             "cutter",
@@ -85,7 +93,6 @@ impl Session {
                 closed,
                 direction: dir,
                 through,
-                ends,
                 threshold,
             } => {
                 let idx = self.require(&object)?;
@@ -93,39 +100,18 @@ impl Session {
                     finite3("points", *p)?;
                 }
                 let threshold = check_threshold(threshold)?;
-                let ends = ends.unwrap_or_default().into();
-                match dir {
-                    Some(d) => {
-                        let o = KnifeProjectOptions {
-                            direction: direction("direction", d, DIRECTION_HINT)?,
-                            through,
-                            closed,
-                            ends,
-                            threshold,
-                        };
-                        self.knife_run(tx, op, idx, (o.threshold, 6.72), |m| {
-                            knife_project(m, &points, &o)
-                        })
-                    }
-                    None => {
-                        if through {
-                            return Err(CommandError::invalid_with(
-                                "through",
-                                "only applies with direction",
-                                "a direction to project along",
-                                "without direction the line runs over the surface",
-                            ));
-                        }
-                        let o = KnifeOptions {
-                            closed,
-                            ends,
-                            threshold,
-                        };
-                        self.knife_run(tx, op, idx, (o.threshold, 5.72), |m| {
-                            knife_surface(m, &points, &o)
-                        })
-                    }
-                }
+                let o = KnifeProjectOptions {
+                    direction: match dir {
+                        Some(d) => direction("direction", d, DIRECTION_HINT)?,
+                        None => return Err(not_yet("direction")),
+                    },
+                    through,
+                    closed,
+                    threshold,
+                };
+                self.knife_run(tx, op, idx, (o.threshold, 6.72), |m| {
+                    knife_project(m, &points, &o)
+                })
             }
             Command::KnifeProject {
                 object,
@@ -147,7 +133,6 @@ impl Session {
                     through,
                     closed: true,
                     threshold: check_threshold(threshold)?,
-                    ..Default::default()
                 };
                 let c = self.objects[ci].clone();
                 self.knife_run(tx, op, idx, (o.threshold, 7.72), |m| {
@@ -211,13 +196,8 @@ impl Session {
             }
             if r.trimmed > 0 {
                 warnings.push(format!(
-                    "{op}: {} end(s) of the line inside a face were trimmed back to its last crossing (a face cannot hold a loose edge){}",
-                    r.trimmed,
-                    if op == "knife" {
-                        "; ends: \"extend\" carries them on to the face's outline, \"join\" keeps them"
-                    } else {
-                        ""
-                    }
+                    "{op}: {} end(s) of the line inside a face were trimmed back to its last crossing (a face cannot hold a loose edge)",
+                    r.trimmed
                 ));
             }
             if r.doubled > 0 {
@@ -235,14 +215,8 @@ impl Session {
             }
             if r.unsure > 0 {
                 warnings.push(format!(
-                    "{op}: in {} place(s) it is not clear how the line goes on (as where faces seen edge-on join its pieces in more ways than one), so a piece of it may be missing there; look at the result, or undo and turn the direction or move the line a little",
+                    "{op}: in {} place(s) it is not clear on which side of the line a part of a face is, so a piece of the line may be missing there; look at the result, or undo and turn the direction or move the line a little",
                     r.unsure
-                ));
-            }
-            if r.either > 0 {
-                warnings.push(format!(
-                    "{op}: {} step(s) of the line lead to a place that faces the opposite way, so the line could go round either side and took the shorter; add a point in between to say which",
-                    r.either
                 ));
             }
             if r.moved > 0.01 * size {
@@ -253,7 +227,7 @@ impl Session {
             }
             if r.split_faces == 0 {
                 warnings.push(format!(
-                    "{op}: no face was split (the line misses the object, runs along its edges, or stays inside one face)"
+                    "{op}: no face was split (the line misses the object, or runs along its edges)"
                 ));
             }
             Ok(OpOutcome {

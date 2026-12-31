@@ -40,34 +40,25 @@ fn boxed() -> Session {
 }
 
 #[test]
-fn knife_over_the_surface() {
+fn knife_selects_what_it_cuts_out() {
     let mut s = boxed();
     let before = s.objects()[0].mesh.clone();
-    let tri = json!([[-0.2, 1, -0.2], [0.2, 1, -0.2], [0, 1, 0.2]]);
+    let tri = json!([[-0.2, 3, -0.2], [0.2, 3, -0.2], [0, 3, 0.2]]);
     let r = ok(
         &mut s,
-        json!({"op":"knife","object":"b","points":tri,"closed":true}),
+        json!({"op":"knife","object":"b","points":tri,"direction":[0,-1,0],"closed":true,"through":true}),
     );
-    assert_eq!(r["edges"], 3, "{r}");
+    assert_eq!(r["edges"], 6, "{r}");
+    assert!(r["warnings"].as_array().is_none_or(|w| w.is_empty()), "{r}");
     let m = &s.objects()[0].mesh;
     m.validate().unwrap();
-    assert_eq!(m.num_faces(), 8);
-    // The triangle is selected: it can be extruded at once.
-    assert_eq!(s.objects()[0].selection.ids.len(), 1);
+    assert_eq!(m.num_faces(), 10);
+    // The triangles are selected: they can be extruded at once.
+    assert_eq!(s.objects()[0].selection.ids.len(), 2);
     ok(&mut s, json!({"op":"extrude","object":"b","distance":0.5}));
     ok(&mut s, json!({"op":"undo"}));
     ok(&mut s, json!({"op":"undo"}));
     assert_eq!(s.objects()[0].mesh, before);
-    let line = json!([[0, 1, 0.1], [1, 0, 0.1]]);
-    let r = ok(&mut s, json!({"op":"knife","object":"b","points":line}));
-    assert!(warned(&r, "trimmed"), "{r}");
-    assert!(warned(&r, "no face was split"), "{r}");
-    let r = ok(
-        &mut s,
-        json!({"op":"knife","object":"b","points":line,"ends":"extend"}),
-    );
-    assert!(r["warnings"].as_array().is_none_or(|w| w.is_empty()), "{r}");
-    assert_eq!(s.objects()[0].mesh.num_faces(), 8);
 }
 
 #[test]
@@ -79,11 +70,10 @@ fn knife_project_from_a_view_and_a_cutter() {
         [0.3, 9, 0.3],
         [-0.3, 9, 0.3]
     ]);
-    let c = |through: bool| json!({"op":"knife","object":"b","points":sq,"closed":true,"direction":[0,-1,0],"through":through});
-    ok(&mut s, c(false));
-    assert_eq!(s.objects()[0].mesh.num_faces(), 8);
-    ok(&mut s, json!({"op":"undo"}));
-    ok(&mut s, c(true));
+    ok(
+        &mut s,
+        json!({"op":"knife","object":"b","points":sq,"closed":true,"direction":[0,-1,0],"through":true}),
+    );
     assert_eq!(s.objects()[0].mesh.num_faces(), 10);
     assert_eq!(s.objects()[0].selection.ids.len(), 2);
     ok(&mut s, json!({"op":"undo"}));
@@ -112,68 +102,84 @@ fn knife_refusals_and_budget() {
         &mut s,
         json!({"op":"create_primitive","kind":"grid","name":"g"}),
     );
-    let l = json!([[0, 1, 0.1], [1, 0, 0.1]]);
+    let l = json!([[-3, 0, 0.1], [3, 0, 0.1], [3, 0, 0.4], [-3, 0, 0.4]]);
+    let whole = json!({"op":"knife","object":"b","points":l,"direction":[0,-1,0],"closed":true,"through":true});
+    let with = |field: &str, x: Value| {
+        let mut c = whole.clone();
+        c[field] = x;
+        c
+    };
     err(
         &mut s,
-        json!({"op":"knife","object":"b","points":[[0,0,0]]}),
+        with("points", json!([[0, 0, 0], [1, 0, 0]])),
         "points",
     );
     err(
         &mut s,
-        json!({"op":"knife","object":"b","points":l,"closed":true}),
+        with("points", json!([[0, 2e9, 0], [1, 0, 0], [1, 1, 0]])),
         "points",
     );
+    err(&mut s, with("direction", json!([0, 0, 0])), "direction");
+    err(&mut s, with("threshold", json!(-1)), "threshold");
     err(
         &mut s,
-        json!({"op":"knife","object":"b","points":l,"through":true}),
-        "through",
-    );
-    err(
-        &mut s,
-        json!({"op":"knife","object":"b","points":l,"direction":[0,0,0]}),
-        "direction",
-    );
-    err(
-        &mut s,
-        json!({"op":"knife","object":"b","points":l,"threshold":-1}),
-        "threshold",
-    );
-    err(
-        &mut s,
-        json!({"op":"knife","object":"b","points":[[0,2e9,0],[1,0,0]]}),
-        "points",
-    );
-    err(
-        &mut s,
-        json!({"op":"knife_project","object":"b","cutter":"b","direction":[0,-1,0]}),
+        json!({"op":"knife_project","object":"b","cutter":"b","direction":[0,-1,0],"through":true}),
         "cutter",
     );
     err(
         &mut s,
-        json!({"op":"knife_project","object":"b","cutter":"g","direction":[1,0,0]}),
+        json!({"op":"knife_project","object":"b","cutter":"g","direction":[1,0,0],"through":true}),
         "cutter",
     );
     let r = ok(
         &mut s,
-        json!({"op":"knife","object":"b","points":[[8,0,0],[9,0,0]],"direction":[0,-1,0]}),
+        with("points", json!([[8, 0, 0], [9, 0, 0], [9, 0, 1]])),
     );
     assert!(warned(&r, "no face was split"), "{r}");
-    // Both paths hold to the budget.
+    // It holds to the budget.
     ok(&mut s, json!({"op":"delete_object","object":"g"}));
     ok(&mut s, json!({"op":"set_limits","max_faces":7}));
-    let ring = json!([[0, 1, 0.1], [1, 0, 0.1], [0, -1, 0.1], [-1, 0, 0.1]]);
-    let e = err(
-        &mut s,
-        json!({"op":"knife","object":"b","points":ring,"closed":true}),
-        "points",
-    );
+    let e = err(&mut s, whole, "points");
     assert_eq!(e["code"], "budget_exceeded", "{e}");
-    let e = err(
+}
+
+/// What is not there yet is refused by the field to set, whether it is left
+/// out or given as false, with nothing changed.
+#[test]
+fn knife_names_what_is_not_there_yet() {
+    let mut s = boxed();
+    ok(
         &mut s,
-        json!({"op":"knife","object":"b","points":[[-3,0,0.1],[3,0,0.1]],"direction":[0,-1,0],"through":true}),
-        "points",
+        json!({"op":"create_primitive","kind":"cylinder","name":"c","radius":0.5,"height":4,"segments":16}),
     );
-    assert_eq!(e["code"], "budget_exceeded", "{e}");
+    let tri = json!([[-0.2, 3, -0.2], [0.2, 3, -0.2], [0, 3, 0.2]]);
+    let line = json!({"op":"knife","object":"b","points":tri,"direction":[0,-1,0],"closed":true,"through":true});
+    let outline =
+        json!({"op":"knife_project","object":"b","cutter":"c","direction":[0,-1,0],"through":true});
+    let was = state(&s);
+    for (whole, field, what) in [
+        (&line, "direction", "along the surface"),
+        (&line, "through", "in sight"),
+        (&line, "closed", "open lines"),
+        (&outline, "through", "in sight"),
+    ] {
+        let mut left_out = whole.clone();
+        left_out.as_object_mut().unwrap().remove(field);
+        let mut given = whole.clone();
+        given[field] = match field {
+            "direction" => Value::Null,
+            _ => json!(false),
+        };
+        for cmd in [left_out, given] {
+            let e = err(&mut s, cmd.clone(), field);
+            assert_eq!(e["code"], "invalid_argument", "{e}");
+            let said = e.to_string();
+            assert!(said.contains(what) && said.contains("yet"), "{cmd}: {e}");
+            assert!(state(&s) == was, "{cmd}");
+        }
+    }
+    ok(&mut s, line);
+    ok(&mut s, outline);
 }
 
 /// Points of a star polygon {n/k} on the XY plane, where a grid primitive lies.
@@ -190,20 +196,15 @@ fn star(n: u64, k: u64) -> Value {
 /// faces are refused before the work, with the object untouched.
 #[test]
 fn self_crossing_lines_are_refused_early() {
-    for direction in [Value::Null, json!([0, 0, -1])] {
-        let mut s = Session::new();
-        ok(
-            &mut s,
-            json!({"op":"create_primitive","kind":"grid","name":"g","nx":1,"ny":1}),
-        );
-        let mut c = json!({"op":"knife","object":"g","points":star(1001, 500),"closed":true});
-        if !direction.is_null() {
-            c["direction"] = direction;
-        }
-        let t = std::time::Instant::now();
-        err(&mut s, c, "points");
-        assert!(t.elapsed().as_secs() < 20, "{:?}", t.elapsed());
-    }
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"grid","name":"g","nx":1,"ny":1}),
+    );
+    let c = json!({"op":"knife","object":"g","points":star(1001, 500),"closed":true,"direction":[0,0,-1],"through":true});
+    let t = std::time::Instant::now();
+    err(&mut s, c, "points");
+    assert!(t.elapsed().as_secs() < 20, "{:?}", t.elapsed());
 }
 
 /// A short line is held to the session's limit like any other.
@@ -216,8 +217,7 @@ fn a_short_line_keeps_to_the_session_limit() {
             json!({"op":"create_primitive","kind":"grid","name":name,"nx":40,"ny":40}),
         );
     }
-    let cut = json!({"op":"knife","object":"g","points":[[-0.9,-0.9,0],[0.9,0.87,0]]});
-    // (Which way the grid lies does not matter: the points go to it.)
+    let cut = json!({"op":"knife","object":"g","points":[[-0.45,-0.45,0],[0.45,0.43,0],[0.45,0.41,0]],"direction":[0,0,-1],"closed":true,"through":true});
     ok(&mut s, json!({"op":"set_limits","max_total_faces":3210}));
     let e = err(&mut s, cut.clone(), "points");
     assert_eq!(e["code"], "budget_exceeded", "{e}");
@@ -248,7 +248,7 @@ fn a_cutter_with_too_long_an_outline() {
     s.insert_object(&mut Vec::new(), "g".into(), m, None);
     err(
         &mut s,
-        json!({"op":"knife_project","object":"b","cutter":"g","direction":[0,0,-1]}),
+        json!({"op":"knife_project","object":"b","cutter":"g","direction":[0,0,-1],"through":true}),
         "cutter",
     );
 }
@@ -301,22 +301,18 @@ fn knife_in_scene_space_on_linked_and_hung_objects() {
     let line = json!([[8.5, 3, 0], [9.5, 3, 0.1], [9, 3, 0.8]]);
     for (cmd, at) in [
         (
-            json!({"op":"knife","object":"b2","points":line,"closed":true}),
+            json!({"op":"knife","object":"b2","points":line,"closed":true,"direction":[0,-1,0],"through":true}),
             3,
         ),
         (
-            json!({"op":"knife","object":"b2","points":line,"closed":true,"direction":[0,-1,0]}),
-            3,
-        ),
-        (
-            json!({"op":"knife_project","object":"b2","cutter":"c2","direction":[0,-1,0]}),
+            json!({"op":"knife_project","object":"b2","cutter":"c2","direction":[0,-1,0],"through":true}),
             12,
         ),
     ] {
         let (mut a, mut b) = (scene(true), scene(false));
         let (whole, other) = (state(&a), a.object("c").unwrap().mesh.clone());
         let r = ok(&mut a, cmd.clone());
-        assert_eq!(r["edges"], at, "{cmd}: {r}");
+        assert_eq!(r["edges"], 2 * at, "{cmd}: {r}");
         ok(&mut b, cmd.clone());
         let (x, y) = (world(&a, "b2"), world(&b, "b2"));
         x.validate().unwrap();
@@ -329,7 +325,7 @@ fn knife_in_scene_space_on_linked_and_hung_objects() {
             let (p, q) = (x.position(v), y.position(v));
             assert!((0..3).all(|k| (p[k] - q[k]).abs() < 1e-4), "{p:?} {q:?}");
         }
-        // Every new vertex is on the top, 3 up.
+        // Half of the new vertices are on the top, 3 up.
         let up = x
             .vertices()
             .filter(|&v| (x.position(v)[1] - 3.0).abs() < 1e-4);
@@ -364,21 +360,22 @@ fn knife_under_modifiers_with_tags_and_materials() {
         &mut s,
         json!({"op":"set_material","object":"b","name":"red","faces":[top]}),
     );
-    let line = json!([[-3, 0, 0.1], [3, 0, 0.1]]);
-    let cmd = json!({"op":"knife","object":"b","points":line,"direction":[0,-1,0]});
+    // (Its other side misses the box.)
+    let line = json!([[-3, 0, 0.1], [3, 0, 0.1], [3, 0, 5], [-3, 0, 5]]);
+    let cmd = json!({"op":"knife","object":"b","points":line,"direction":[0,-1,0],"closed":true,"through":true});
     let was = state(&s);
     // The limit counts the cage, as for every edit under modifiers.
     ok(&mut s, json!({"op":"set_limits","max_faces":6}));
     let e = err(&mut s, cmd.clone(), "points");
     assert_eq!(e["code"], "budget_exceeded", "{e}");
-    assert_eq!(e["estimated_faces"], 7, "{e}");
+    assert_eq!(e["estimated_faces"], 10, "{e}");
     assert!(state(&s) == was, "a refused cut changed the object");
     ok(&mut s, json!({"op":"set_limits","max_faces":1000}));
     ok(&mut s, cmd);
     let o = &s.objects()[0];
-    // (Two halves on top, the bottom, and two sides with a corner more.)
-    assert_eq!(o.mesh.num_faces(), 7);
-    assert_eq!(o.evaluated().num_faces(), 4 * (2 * 4 + 4 + 2 * 4 + 2 * 5));
+    // (Top, bottom and two sides in halves, two sides whole.)
+    assert_eq!(o.mesh.num_faces(), 10);
+    assert_eq!(o.evaluated().num_faces(), 4 * 10 * 4);
     let r = ok(
         &mut s,
         json!({"op":"select","object":"b","select":{"tag":"lid"}}),
@@ -417,15 +414,15 @@ fn knife_refusals_put_everything_back() {
     let was = state(&s);
     for (cmd, field) in [
         (
-            json!({"op":"knife_project","object":"b2","cutter":"g","direction":[1,0,0]}),
+            json!({"op":"knife_project","object":"b2","cutter":"g","direction":[1,0,0],"through":true}),
             "cutter",
         ),
         (
-            json!({"op":"knife_project","object":"b2","cutter":"b2","direction":[1,0,0]}),
+            json!({"op":"knife_project","object":"b2","cutter":"b2","direction":[1,0,0],"through":true}),
             "cutter",
         ),
         (
-            json!({"op":"knife","object":"b2","points":[[0,0,0],[1,1,1]],"direction":[0,0,0]}),
+            json!({"op":"knife","object":"b2","points":[[0,0,0],[1,1,1],[0,1,0]],"direction":[0,0,0],"closed":true,"through":true}),
             "direction",
         ),
     ] {
@@ -434,27 +431,6 @@ fn knife_refusals_put_everything_back() {
         assert_eq!(format!("{a:?}"), format!("{b:?}"));
         err(&mut s, cmd.clone(), field);
         assert!(state(&s) == was, "{cmd}");
-    }
-}
-
-/// A stretch drawn there and back inside a face is left out, and said to be;
-/// one no longer than the snapping distance is not worth a word.
-#[test]
-fn knife_says_what_it_leaves_out() {
-    for (tip, said) in [(0.3, true), (1e-6, false)] {
-        let mut s = Session::new();
-        ok(
-            &mut s,
-            json!({"op":"create_primitive","kind":"cube","name":"b"}),
-        );
-        let r = ok(
-            &mut s,
-            json!({"op":"knife","object":"b","direction":[0,0,-1],"ends":"join",
-                "points":[[-1,0,0],[0,0,0],[0,tip,0],[0,0,0],[1,0,0]]}),
-        );
-        let has = r["warnings"].to_string().contains("there and back");
-        assert_eq!(has, said, "{tip}: {r}");
-        assert_eq!(s.objects()[0].mesh.num_faces(), 7);
     }
 }
 
@@ -473,7 +449,8 @@ fn knife_far_from_the_origin_says_what_helps() {
     );
     let there =
         |d: f64| json!({"op":"transform","object":"*","target":"object","translate":[d,0,0]});
-    let cut = json!({"op":"knife_project","object":"b","cutter":"c","direction":[0,-1,0]});
+    let cut =
+        json!({"op":"knife_project","object":"b","cutter":"c","direction":[0,-1,0],"through":true});
     let go = |s: &mut Session, d: f64| {
         for o in ["b", "c"] {
             let mut c = there(d);
@@ -494,7 +471,7 @@ fn knife_far_from_the_origin_says_what_helps() {
     ok(&mut s, json!({"op":"undo"}));
     let e = err(
         &mut s,
-        json!({"op":"knife_project","object":"b","cutter":"c","direction":[0,-1,0],"threshold":0.02}),
+        json!({"op":"knife_project","object":"b","cutter":"c","direction":[0,-1,0],"through":true,"threshold":0.02}),
         "cutter",
     );
     assert!(e["hint"].as_str().unwrap().contains("smaller one"), "{e}");
@@ -509,7 +486,7 @@ fn knife_far_from_the_origin_always_warns() {
         &mut s,
         json!({"op":"create_primitive","kind":"cube","name":"b","size":1}),
     );
-    let mid = json!({"op":"knife","object":"b","points":[[-1,0.1,0],[1,0.2,0]],"direction":[0,0,-1],"through":true,"threshold":0.02});
+    let mid = json!({"op":"knife","object":"b","points":[[-1,0.1,0],[1,0.2,0],[1,0.4,0]],"direction":[0,0,-1],"closed":true,"through":true,"threshold":0.02});
     let r = ok(&mut s, mid);
     assert!(!warned(&r, "far from the scene's origin"), "{r}");
     ok(&mut s, json!({"op":"undo"}));
@@ -517,38 +494,12 @@ fn knife_far_from_the_origin_always_warns() {
         &mut s,
         json!({"op":"transform","object":"b","target":"object","translate":[30000,0,0]}),
     );
-    for through in [json!(true), json!(false)] {
-        let r = ok(
-            &mut s,
-            json!({"op":"knife","object":"b","points":[[29999,0.1,0],[30001,0.2,0]],"direction":[0,0,-1],"through":through}),
-        );
-        assert!(
-            warned(&r, "up to about 0.096 units; move it to the origin"),
-            "{r}"
-        );
-        ok(&mut s, json!({"op":"undo"}));
-    }
     let r = ok(
         &mut s,
-        json!({"op":"knife","object":"b","points":[[29999.8,0.1,0.5],[30000.2,0.2,0.5]],"ends":"extend"}),
+        json!({"op":"knife","object":"b","points":[[29999,0.1,0],[30001,0.2,0],[30001,0.4,0]],"direction":[0,0,-1],"closed":true,"through":true}),
     );
     assert!(
-        warned(&r, "up to about 0.082 units; move it to the origin"),
+        warned(&r, "up to about 0.096 units; move it to the origin"),
         "{r}"
     );
-}
-
-/// A closed line that encloses nothing is refused with what to do.
-#[test]
-fn knife_round_nothing_is_refused() {
-    let mut s = boxed();
-    let was = state(&s);
-    let e = err(
-        &mut s,
-        json!({"op":"knife","object":"b","points":[[-0.2,0.1,1],[0.2,0.1,1],[0,0.1,1]],"closed":true}),
-        "points",
-    );
-    let hint = e["hint"].as_str().unwrap();
-    assert!(hint.contains("leave out closed"), "{e}");
-    assert!(was == state(&s));
 }

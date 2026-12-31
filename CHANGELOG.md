@@ -15,22 +15,20 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Added
 
-- **Knife and knife project** (`knife`, `knife_project`;
-  `ops::{knife_surface, knife_project, knife_project_mesh}`): cut faces
-  along a line over the surface or projected along a direction, or along
-  another object's outline; through vertices, along edges, ending inside
-  faces (`ends`: trimmed back, extended to the outline, or kept with
-  `join` and a helper edge), visible faces only or the whole mesh. A piece
-  of the line that is partly hidden is cut whole, if at least half of it is
-  in sight, or not at all; the same goes for the faces it selects. Parts narrower than the snapping distance, and a bent face whose
-  surface moves by over 1% of the object's size, are named in a warning.
-  Lines over 1,048,576 pieces or 262,144 self-crossings
-  (`MAX_KNIFE_PIECES`, `MAX_KNIFE_CROSSINGS`), and ones that take over a
-  fixed number of steps to join in one face (over about 10,000 separate
-  outlines, fewer with loose ends to join), are refused with the object as
-  it was. Rust: `Command` has the two new variants, so a `match` that names
-  them all needs them. Fuzz target `knife`; new determinism pin
-  `edit/knife`, every existing pin is unchanged.
+- **Knife, right through** (`knife`, `knife_project`;
+  `ops::{knife_project, knife_project_mesh}`): cut faces along a closed line
+  projected along a direction, or along another object's outline, through every
+  layer; through vertices, along edges, across itself. The faces inside are
+  selected. Open lines, lines over the surface and cuts of only what is in
+  sight are not there yet and are refused by name (`KnifeError::NotYet`). Parts
+  narrower than the snapping distance, and a bent face whose surface moves by
+  over 1% of the object's size, are named in a warning. Lines over 1,048,576
+  pieces or 262,144 self-crossings (`MAX_KNIFE_PIECES`, `MAX_KNIFE_CROSSINGS`),
+  and ones that take over a fixed number of steps to join in one face (over
+  about 10,000 separate outlines), are refused with the object as it was. Rust:
+  `Command` has the two new variants, so a `match` that names them all needs
+  them. Fuzz target `knife`; new determinism pin `edit/knife`, every existing
+  pin is unchanged.
 
 ## [0.8.0] - 2026-12-31
 

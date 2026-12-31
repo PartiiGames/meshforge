@@ -3557,29 +3557,26 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         correct_uv: Option<bool>,
     },
-    /// Cuts faces along a line of points: over the surface, or projected
-    /// along a direction (Blender's Knife tool).
+    /// Cuts faces along a closed line of points projected along a direction,
+    /// through every layer (a part of Blender's Knife tool). Open lines, lines
+    /// over the surface and cuts of only what is in sight are refused so far.
     Knife {
         /// Object name.
         object: String,
-        /// The line's points. Over the surface, each is moved to the
-        /// nearest surface point first; a step far round the shape may go
-        /// another way drawn backwards, unless points in between lead it.
+        /// The line's points.
         points: Vec<[f32; 3]>,
         /// Join the last point to the first and select the faces inside
-        /// (default false).
+        /// (default false, which is refused so far).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         closed: bool,
-        /// Project the line along this viewing direction instead of
-        /// following the surface.
+        /// Project the line along this viewing direction. (Refused so far
+        /// without.)
         #[serde(default, skip_serializing_if = "Option::is_none")]
         direction: Option<[f32; 3]>,
-        /// With direction: cut hidden and back faces too (default false).
+        /// Cut hidden and back faces too (default false, which is refused so
+        /// far).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         through: bool,
-        /// What happens to ends inside a face (default `trim`).
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        ends: Option<KnifeEndsArg>,
         /// Vertices and edges this close to the line are on it (default 5
         /// millionths of the object's size).
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3595,7 +3592,8 @@ pub enum Command {
         cutter: String,
         /// Viewing direction.
         direction: [f32; 3],
-        /// Cut hidden and back faces too (default false).
+        /// Cut hidden and back faces too (default false, which is refused so
+        /// far).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         through: bool,
         /// As in `knife`.
@@ -4816,29 +4814,6 @@ pub enum DissolveDelimit {
     Sharp,
     /// UV island borders (and colour borders).
     Uv,
-}
-
-/// What `knife` does with an end inside a face.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum KnifeEndsArg {
-    /// Cut back to the line's last crossing.
-    #[default]
-    Trim,
-    /// Carried straight on to the face's outline.
-    Extend,
-    /// Kept, joined to the outline by a helper edge.
-    Join,
-}
-
-impl From<KnifeEndsArg> for crate::ops::KnifeEnds {
-    fn from(e: KnifeEndsArg) -> Self {
-        match e {
-            KnifeEndsArg::Trim => crate::ops::KnifeEnds::Trim,
-            KnifeEndsArg::Extend => crate::ops::KnifeEnds::Extend,
-            KnifeEndsArg::Join => crate::ops::KnifeEnds::Join,
-        }
-    }
 }
 
 /// How `fill` closes a loop.

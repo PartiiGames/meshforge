@@ -48,9 +48,8 @@ fn circle(m: u32, r: f64) -> Vec<Point3> {
 
 const DOWN: KnifeProjectOptions = KnifeProjectOptions {
     direction: [0.0, 0.0, -1.0],
-    through: false,
+    through: true,
     closed: true,
-    ends: KnifeEnds::Trim,
     threshold: None,
 };
 
@@ -109,82 +108,7 @@ fn closed_outlines_match_blender_counts() {
         assert_eq!((res.trimmed, res.stubs), (0, 0));
         let (a, b) = (area_of(&m, &res.inside), polygon_area(&c));
         assert!((a - b).abs() < 1e-4, "inside {a} vs {b}");
-        // The same line over the surface.
-        let mut s = grid(n);
-        let o = KnifeOptions {
-            closed: true,
-            ..Default::default()
-        };
-        let sr = knife_surface(&mut s, &c, &o).unwrap();
-        sound(&s, 4.0);
-        assert_eq!(counts(&s), want, "surface, n {n}, {k} corners");
-        let a = area_of(&s, &sr.inside);
-        assert!((a - b).abs() < 1e-4, "surface: inside {a} vs {b}");
     }
-}
-
-#[test]
-fn open_lines_trim_or_extend() {
-    let line = [[-0.8, 0.1, 0.5], [0.33, 0.27, 0.5], [0.55, -0.71, 0.5]];
-    let open = KnifeProjectOptions {
-        closed: false,
-        ..DOWN
-    };
-    let mut m = grid(8);
-    let r = knife_project(&mut m, &line, &open).unwrap();
-    sound(&m, 4.0);
-    assert_eq!(counts(&m), (74, 93, 166));
-    assert_eq!((r.trimmed, r.stubs), (2, 0));
-    assert!(r.inside.is_empty());
-    // Ends kept: measured on Blender 5.0.1 (Intersect (Knife) with a wall).
-    let mut j = grid(8);
-    let o = KnifeProjectOptions {
-        ends: KnifeEnds::Join,
-        ..open
-    };
-    let r = knife_project(&mut j, &line, &o).unwrap();
-    sound(&j, 4.0);
-    assert_eq!(counts(&j), (76, 95, 170));
-    assert_eq!((r.trimmed, r.stubs), (0, 0));
-    assert_eq!(r.cut_edges.len(), 13);
-    // A line inside one face, joined at both ends.
-    let mut j = grid(1);
-    let r = knife_surface(
-        &mut j,
-        &[[0.1, 0.1, 0.0], [0.5, 0.2, 0.0]],
-        &KnifeOptions {
-            ends: KnifeEnds::Join,
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    sound(&j, 4.0);
-    assert_eq!(
-        (counts(&j).0, r.new_vertices.len(), r.cut_edges.len()),
-        (2, 2, 1)
-    );
-    let mut e = grid(8);
-    let o = KnifeProjectOptions {
-        ends: KnifeEnds::Extend,
-        ..open
-    };
-    let r = knife_project(&mut e, &line, &o).unwrap();
-    sound(&e, 4.0);
-    assert_eq!((counts(&e).0, r.trimmed), (76, 0));
-    // A line wholly inside one face: nothing, or a cut right across.
-    let short = [[0.02, 0.05, 0.0], [0.2, 0.1, 0.0]];
-    let mut m = grid(2);
-    let before = m.clone();
-    let r = knife_surface(&mut m, &short, &KnifeOptions::default()).unwrap();
-    assert_eq!((r.trimmed, r.split_faces), (1, 0));
-    assert_eq!(m, before);
-    let o = KnifeOptions {
-        ends: KnifeEnds::Extend,
-        ..Default::default()
-    };
-    let r = knife_surface(&mut m, &short, &o).unwrap();
-    sound(&m, 4.0);
-    assert_eq!((r.split_faces, counts(&m).0), (1, 5));
 }
 
 /// Loops closed inside one face become faces joined to the outline.
@@ -231,25 +155,20 @@ fn islands_inside_one_face() {
 
 #[test]
 fn through_vertices_along_edges_and_crossing_itself() {
-    // Corner to corner, through vertices only.
+    // Round four whole faces, along edges only: they are named.
     let mut m = grid(4);
-    let d = [[-1.0, -1.0, 0.0], [1.0, 1.0, 0.0]];
-    let r = knife_surface(&mut m, &d, &KnifeOptions::default()).unwrap();
-    sound(&m, 4.0);
-    assert_eq!(counts(&m), (20, 25, 44));
-    assert!(r.new_vertices.is_empty());
-    assert_eq!(r.cut_edges.len(), 4);
-    // Along an edge line: nothing to cut, the edges are reported.
-    let l = [[-1.0, 0.5, 0.0], [0.5, 0.5, 0.0]];
-    let r = knife_surface(&mut m, &l, &KnifeOptions::default()).unwrap();
-    assert_eq!((r.split_faces, r.cut_edges.len()), (0, 3));
-    let open = KnifeProjectOptions {
-        closed: false,
-        ..DOWN
-    };
-    let r = knife_project(&mut m, &l, &open).unwrap();
-    assert_eq!((r.split_faces, r.cut_edges.len()), (0, 3));
-    assert_eq!(counts(&m), (20, 25, 44));
+    let l = [
+        [-0.5, -0.5, 0.0],
+        [0.5, -0.5, 0.0],
+        [0.5, 0.5, 0.0],
+        [-0.5, 0.5, 0.0],
+    ];
+    let r = knife_project(&mut m, &l, &DOWN).unwrap();
+    assert_eq!(
+        (r.split_faces, r.cut_edges.len(), r.inside.len()),
+        (0, 8, 4)
+    );
+    assert_eq!(counts(&m), counts(&grid(4)));
     // A closed box with one side along an edge line and corners on edges.
     let mut m = grid(2);
     let b = [
@@ -278,8 +197,8 @@ fn through_vertices_along_edges_and_crossing_itself() {
 }
 
 #[test]
-fn front_hidden_and_through() {
-    // Two floors: only the upper one is cut unless `through`.
+fn through_every_layer() {
+    // Two floors.
     let two = || {
         let a = grid(4);
         let mut pos: Vec<Point3> = a.positions().to_vec();
@@ -293,71 +212,32 @@ fn front_hidden_and_through() {
         with_uv(Mesh::from_polygons(&pos, &fs).unwrap())
     };
     let c = circle(8, 0.4);
+    let mut one = grid(4);
+    knife_project(&mut one, &c, &DOWN).unwrap();
+    let front = one.num_faces() - 16;
+    assert!(front > 0);
     let mut m = two();
     let r = knife_project(&mut m, &c, &DOWN).unwrap();
-    let front = m.num_faces() - 32;
-    assert!(front > 0);
-    assert!(r.new_vertices.iter().all(|&v| m.position(v)[2] == 0.0));
-    let mut m = two();
-    let o = KnifeProjectOptions {
-        through: true,
-        ..DOWN
-    };
-    let r = knife_project(&mut m, &c, &o).unwrap();
     sound(&m, 8.0);
     assert_eq!(m.num_faces() - 32, 2 * front);
     assert!((area_of(&m, &r.inside) - 2.0 * polygon_area(&c)).abs() < 1e-4);
-    // Through a box beside its corner: the cut runs down both side faces.
+    // Across a box, past two of its sides: down both of them, twice each.
     let mut m = Mesh::cube(2.0);
     let o = KnifeProjectOptions {
         direction: [0.0, -1.0, 0.0],
-        closed: false,
-        ..o
+        ..DOWN
     };
-    let l = [[-2.0, 5.0, 0.2], [2.0, 5.0, 0.4]];
+    let l = [
+        [-2.0, 5.0, 0.2],
+        [2.0, 5.0, 0.4],
+        [2.0, 5.0, 0.8],
+        [-2.0, 5.0, 0.6],
+    ];
     let r = knife_project(&mut m, &l, &o).unwrap();
     m.validate().unwrap();
-    assert_eq!(counts(&m), (10, 12, 20));
-    assert_eq!((r.cut_edges.len(), r.split_faces), (4, 4));
-}
-
-#[test]
-fn over_the_edges_of_a_box_and_off_a_border() {
-    // From the top of a cube down its +X side.
-    let mut m = Mesh::cube(2.0);
-    let p = [[0.0, 1.0, 0.1], [1.0, 0.0, 0.1]];
-    let o = KnifeOptions {
-        ends: KnifeEnds::Extend,
-        ..Default::default()
-    };
-    let r = knife_surface(&mut m, &p, &o).unwrap();
-    m.validate().unwrap();
-    assert_eq!((r.split_faces, counts(&m).0), (2, 8));
-    assert_eq!(m.euler_characteristic(), 2);
-    // Round the whole box and back.
-    let mut m = Mesh::cube(2.0);
-    let p = [
-        [0.0, 1.0, 0.1],
-        [1.0, 0.0, 0.1],
-        [0.0, -1.0, 0.1],
-        [-1.0, 0.0, 0.1],
-    ];
-    let c = KnifeOptions {
-        closed: true,
-        ..Default::default()
-    };
-    let r = knife_surface(&mut m, &p, &c).unwrap();
-    m.validate().unwrap();
-    assert_eq!((m.num_faces(), r.trimmed), (10, 0));
-    assert!((area_of(&m, &r.inside) - (4.0 + 4.0 * 2.0 * 0.9)).abs() < 1e-4);
-    // Over a hole: refused, nothing changed.
-    let mut m = grid(4);
-    m.delete_face(FaceId(5), false).unwrap();
-    let before = m.clone();
-    let l = [[-0.9, -0.3, 0.0], [0.9, -0.3, 0.0]];
-    let e = knife_surface(&mut m, &l, &KnifeOptions::default());
-    assert_eq!(e, Err(KnifeError::OffSurface(0)));
-    assert_eq!(m, before);
+    assert_eq!(counts(&m), (14, 16, 28));
+    assert_eq!((r.cut_edges.len(), r.split_faces), (8, 4));
+    assert_eq!(r.inside.len(), 4);
 }
 
 #[test]
@@ -412,31 +292,40 @@ fn layers_weights_and_seams_follow() {
 fn refusals_leave_the_mesh() {
     let mut m = grid(2);
     let before = m.clone();
-    let p = [[0.0; 3], [1.0, 0.0, 0.0]];
-    let o = KnifeOptions::default();
+    let p = [[0.0; 3], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0]];
     assert_eq!(
-        knife_surface(&mut m, &p[..1], &o),
-        Err(KnifeError::PointCount(1))
-    );
-    let c = KnifeOptions { closed: true, ..o };
-    assert_eq!(
-        knife_surface(&mut m, &p, &c),
+        knife_project(&mut m, &p[..2], &DOWN),
         Err(KnifeError::PointCount(2))
     );
-    let n = [[0.0; 3], [f32::NAN, 0.0, 0.0]];
-    assert_eq!(knife_surface(&mut m, &n, &o), Err(KnifeError::NotFinite));
+    let n = [[0.0; 3], [f32::NAN, 0.0, 0.0], [1.0, 1.0, 0.0]];
+    assert_eq!(knife_project(&mut m, &n, &DOWN), Err(KnifeError::NotFinite));
     let z = KnifeProjectOptions {
         direction: [0.0; 3],
-        closed: false,
         ..DOWN
     };
     assert_eq!(
         knife_project(&mut m, &p, &z),
         Err(KnifeError::ZeroDirection)
     );
+    // What is not there yet, by what to set.
+    let sight = KnifeProjectOptions {
+        through: false,
+        ..DOWN
+    };
+    let open = KnifeProjectOptions {
+        closed: false,
+        ..DOWN
+    };
+    for (o, set) in [(sight, "through"), (open, "closed")] {
+        let e = KnifeError::NotYet(set);
+        assert!(e.to_string().ends_with(&format!("set {set}")), "{e}");
+        assert_eq!(knife_project(&mut m, &p, &o), Err(e));
+        assert_eq!(predict_knife_faces(&m, Ok(&p), &o), None);
+    }
+    let cutter = Mesh::cube(0.5);
     assert_eq!(
-        knife_surface(&mut Mesh::new(), &p, &o),
-        Err(KnifeError::NoFaces)
+        knife_project_mesh(&mut m, &cutter, &sight),
+        Err(KnifeError::NotYet("through"))
     );
     // Seen edge-on a flat cutter has no outline.
     let side = KnifeProjectOptions {
@@ -467,42 +356,19 @@ fn refusals_leave_the_mesh() {
     assert_eq!(m, before);
 }
 
-/// Loose arms and the stem they share go; a corner a hair past an edge
-/// leaves no trace.
+/// A corner a hair past an edge leaves no trace.
 #[test]
-fn loose_branches_and_stubs() {
-    let mut m = grid(1);
-    // Up into the face, then to and fro: a T hanging on the lower edge.
-    let t = [
-        [0.0, -1.0, 0.0],
-        [0.0, 0.0, 0.0],
-        [0.4, 0.0, 0.0],
-        [-0.4, 0.0, 0.0],
-    ];
-    let o = KnifeProjectOptions {
-        closed: false,
-        ..DOWN
-    };
-    let r = knife_project(&mut m, &t, &o).unwrap();
+fn a_corner_a_hair_past_an_edge() {
+    let mut m = grid(2);
+    // Corners 2e-5 past the line x = 0 (the threshold is 1.4e-5).
+    let p = [[-0.5, 0.08, 0.0], [2e-5, 0.1, 0.0], [-0.5, 0.12, 0.0]];
+    let r = knife_project(&mut m, &p, &DOWN).unwrap();
     sound(&m, 4.0);
-    assert_eq!((m.num_faces(), r.split_faces, r.stubs), (1, 0, 0));
-    assert!(r.cut_edges.is_empty(), "{r:?}");
-    assert!(r.trimmed > 0);
-    for ends in [KnifeEnds::Trim, KnifeEnds::Join] {
-        let mut m = grid(2);
-        // Corners 2e-5 past the line x = 0 (the threshold is 1.4e-5).
-        let p = [[-0.5, 0.08, 0.0], [2e-5, 0.1, 0.0], [-0.5, 0.12, 0.0]];
-        let r = knife_project(&mut m, &p, &KnifeProjectOptions { ends, ..DOWN }).unwrap();
-        sound(&m, 4.0);
-        assert_eq!((r.trimmed, r.stubs), (0, 0), "{ends:?}");
-        for e in m.edges() {
-            let h = e.halfedge(0);
-            let (a, b) = (m.position(m.from_vertex(h)), m.position(m.to_vertex(h)));
-            assert!(
-                crate::math::length(crate::math::sub(a, b)) > 1e-3,
-                "{ends:?}"
-            );
-        }
+    assert_eq!((r.trimmed, r.stubs), (0, 0));
+    for e in m.edges() {
+        let h = e.halfedge(0);
+        let (a, b) = (m.position(m.from_vertex(h)), m.position(m.to_vertex(h)));
+        assert!(crate::math::length(crate::math::sub(a, b)) > 1e-3);
     }
 }
 
@@ -530,29 +396,19 @@ fn corners_beside_edges_leave_no_gap() {
                 [q[0] as f32, q[1] as f32, 0.0]
             })
             .collect();
-        for over in [false, true] {
-            let mut m = grid(16);
-            let r = if over {
-                let o = KnifeOptions {
-                    closed: true,
-                    ..Default::default()
-                };
-                knife_surface(&mut m, &p, &o).unwrap()
-            } else {
-                knife_project(&mut m, &p, &DOWN).unwrap()
-            };
-            sound(&m, 4.0);
-            assert_eq!((r.trimmed, r.stubs), (0, 0), "{round} {over}");
-            let mut deg = std::collections::HashMap::new();
-            for e in &r.cut_edges {
-                let h = e.halfedge(0);
-                *deg.entry(m.from_vertex(h)).or_insert(0) += 1;
-                *deg.entry(m.to_vertex(h)).or_insert(0) += 1;
-            }
-            assert!(deg.values().all(|&d| d > 1), "{round} {over}: a gap");
-            let (a, b) = (area_of(&m, &r.inside), polygon_area(&p).abs());
-            assert!((a - b).abs() < 1e-3, "{round} {over}: {a} {b}");
+        let mut m = grid(16);
+        let r = knife_project(&mut m, &p, &DOWN).unwrap();
+        sound(&m, 4.0);
+        assert_eq!((r.trimmed, r.stubs), (0, 0), "{round}");
+        let mut deg = std::collections::HashMap::new();
+        for e in &r.cut_edges {
+            let h = e.halfedge(0);
+            *deg.entry(m.from_vertex(h)).or_insert(0) += 1;
+            *deg.entry(m.to_vertex(h)).or_insert(0) += 1;
         }
+        assert!(deg.values().all(|&d| d > 1), "{round}: a gap");
+        let (a, b) = (area_of(&m, &r.inside), polygon_area(&p).abs());
+        assert!((a - b).abs() < 1e-3, "{round}: {a} {b}");
     }
 }
 
@@ -578,19 +434,8 @@ fn random_cuts_keep_the_surface() {
                     .flatten()
                     .for_each(|x| *x = (*x * 4.0).round() * 0.25);
             }
-            let o = KnifeProjectOptions {
-                closed: cut != 1,
-                ends: [KnifeEnds::Trim, KnifeEnds::Extend, KnifeEnds::Join]
-                    [(round as usize / 3) % 3],
-                ..DOWN
-            };
-            let r = knife_project(&mut m, &p, &o).unwrap();
-            let loose = o.closed && r.trimmed + r.stubs > 0;
-            assert!(!loose, "round {round}: {r:?}");
-            if cut == 2 {
-                knife_surface(&mut m, &p, &KnifeOptions::default())
-                    .unwrap_or_else(|e| panic!("round {round}: {e} ({p:?})"));
-            }
+            let r = knife_project(&mut m, &p, &DOWN).unwrap();
+            assert_eq!(r.trimmed + r.stubs, 0, "round {round}: {r:?}");
             m.validate().unwrap();
         }
         upright(&m, 4.0, &format!("round {round}"));
@@ -625,48 +470,10 @@ fn star(n: u32, k: u32, r: f64) -> Vec<Point3> {
 fn long_segments_do_not_fill_the_index() {
     let view = project::View::new(DOWN.direction);
     for (n, k) in [(4001, 2000), (4001, 1000), (4001, 1)] {
-        let o = project::Outline::from_points(&view, &star(n, k, 0.8), true, 1e-5).unwrap();
+        let o = project::Outline::from_points(&view, &star(n, k, 0.8), 1e-5).unwrap();
         let len = o.index_len();
         assert!(len <= 64 * n as usize + 4096, "{{{n}/{k}}}: {len} entries");
     }
-}
-
-/// An L: three quarters of a grid as one concave face.
-fn ell(n: u32) -> Mesh {
-    let mut m = grid(n);
-    let fs: Vec<FaceId> = m.faces().collect();
-    let mut keep = Vec::new();
-    for f in fs {
-        let (x, y) = m.face_vertices(f).fold((0.0, 0.0), |s, v| {
-            (s.0 + m.position(v)[0], s.1 + m.position(v)[1])
-        });
-        if x > 0.0 && y > 0.0 {
-            m.delete_face(f, true).unwrap();
-        } else {
-            keep.push(f);
-        }
-    }
-    crate::ops::dissolve_faces(&mut m, &keep);
-    assert_eq!(m.num_faces(), 1);
-    m
-}
-
-#[test]
-fn through_a_concave_corner() {
-    // Into the inner corner and on along the edge that starts there.
-    let mut m = ell(2);
-    let p = [[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0]];
-    let r = knife_surface(&mut m, &p, &KnifeOptions::default()).unwrap();
-    upright(&m, 3.0, "surface");
-    assert_eq!((m.num_faces(), r.stubs, r.trimmed), (2, 0, 0));
-    let mut m = ell(2);
-    let o = KnifeProjectOptions {
-        closed: false,
-        ..DOWN
-    };
-    knife_project(&mut m, &p, &o).unwrap();
-    upright(&m, 3.0, "project");
-    assert_eq!(m.num_faces(), 2);
 }
 
 /// Lines through faces with inner corners: random groups of a grid's faces
@@ -699,76 +506,19 @@ fn random_cuts_through_concave_faces() {
         upright(&m, 4.0, "input");
         // Every other round on a lattice: through corners, along edges.
         let step = if round % 2 == 0 { 4 } else { 1000 };
-        let p: Vec<Point3> = (0..2 + rnd(4))
+        let p: Vec<Point3> = (0..3 + rnd(4))
             .map(|_| [0, 1].map(|_| rnd(2 * step + 1) as f32 / step as f32 - 1.0))
             .map(|q| [q[0], q[1], 0.0])
             .collect();
-        for over in [false, true] {
-            let mut c = m.clone();
-            let r = if over {
-                knife_surface(&mut c, &p, &KnifeOptions::default())
-            } else {
-                let o = KnifeProjectOptions {
-                    closed: false,
-                    ..DOWN
-                };
-                knife_project(&mut c, &p, &o)
-            };
-            let what = format!("round {round}, over {over}, {p:?}");
-            r.unwrap_or_else(|e| panic!("{what}: {e}"));
-            upright(&c, 4.0, &what);
-        }
-    }
-}
-
-/// A line that returns to its first point, given as that point again (or a
-/// point given twice), has no loose ends there.
-#[test]
-fn extending_a_line_that_closes_itself() {
-    let o = KnifeProjectOptions {
-        closed: false,
-        ends: KnifeEnds::Extend,
-        ..DOWN
-    };
-    let t = [
-        [-0.3, -0.3, 0.0],
-        [0.3, -0.3, 0.0],
-        [0.0, 0.3, 0.0],
-        [-0.3, -0.3, 0.0],
-    ];
-    let mut want = grid(1);
-    knife_project(&mut want, &t[..3], &DOWN).unwrap();
-    let mut m = grid(1);
-    knife_project(&mut m, &t, &o).unwrap();
-    assert_eq!(counts(&m), counts(&want), "project");
-    let s = KnifeOptions {
-        ends: KnifeEnds::Extend,
-        ..Default::default()
-    };
-    let mut m = grid(1);
-    knife_surface(&mut m, &t, &s).unwrap();
-    assert_eq!(counts(&m), counts(&want), "surface");
-    // Twice the same point in the middle of a line.
-    let l = [
-        [-0.3, 0.1, 0.0],
-        [0.1, 0.1, 0.0],
-        [0.1, 0.1, 0.0],
-        [0.3, -0.2, 0.0],
-    ];
-    for over in [false, true] {
-        let mut m = grid(1);
-        if over {
-            knife_surface(&mut m, &l, &s).unwrap();
-        } else {
-            knife_project(&mut m, &l, &o).unwrap();
-        }
-        assert_eq!(m.num_faces(), 2, "over {over}");
+        let what = format!("round {round}, {p:?}");
+        knife_project(&mut m, &p, &DOWN).unwrap_or_else(|e| panic!("{what}: {e}"));
+        upright(&m, 4.0, &what);
     }
 }
 
 /// Far from the origin the vertices themselves are rounded more coarsely
 /// than 5 millionths of the size: a line from corner to corner still goes
-/// through the ones between.
+/// through the ones between, and along the edges.
 #[test]
 fn far_from_the_origin() {
     for at in [
@@ -782,97 +532,11 @@ fn far_from_the_origin() {
                 p[k] += at[k];
             }
         }
-        let p = [m.position(VertId(0)), m.position(VertId(120))];
-        let o = KnifeProjectOptions {
-            closed: false,
-            ..DOWN
-        };
-        let mut a = m.clone();
-        let r = knife_project(&mut a, &p, &o).unwrap();
-        a.validate().unwrap();
-        assert_eq!((r.new_vertices.len(), a.num_faces()), (0, 110), "{at:?}");
-        let r = knife_surface(&mut m, &p, &KnifeOptions::default()).unwrap();
+        let p = [0, 10, 120].map(|v| m.position(VertId(v)));
+        let r = knife_project(&mut m, &p, &DOWN).unwrap();
         m.validate().unwrap();
         assert_eq!((r.new_vertices.len(), m.num_faces()), (0, 110), "{at:?}");
-    }
-}
-
-/// The limit the docs name: a piece half behind something is cut whole or
-/// not at all, by its middle.
-#[test]
-fn half_hidden_pieces_go_by_their_middle() {
-    for (x, cut) in [(0.2f32, true), (-0.2, false)] {
-        // A floor over [-1, 1], and a roof above it from `x` to 3.
-        let pos = [
-            [-1.0, -1.0, 0.0],
-            [1.0, -1.0, 0.0],
-            [1.0, 1.0, 0.0],
-            [-1.0, 1.0, 0.0],
-            [x, -2.0, 1.0],
-            [3.0, -2.0, 1.0],
-            [3.0, 2.0, 1.0],
-            [x, 2.0, 1.0],
-        ];
-        let mut m = Mesh::from_polygons(&pos, &[vec![0, 1, 2, 3], vec![4, 5, 6, 7]]).unwrap();
-        let o = KnifeProjectOptions {
-            closed: false,
-            ..DOWN
-        };
-        let p = [[-2.0, 0.1, 0.0], [4.0, 0.1, 0.0]];
-        let r = knife_project(&mut m, &p, &o).unwrap();
-        let floor = r.new_vertices.iter().filter(|&&v| m.position(v)[2] == 0.0);
-        assert_eq!(floor.count(), if cut { 2 } else { 0 }, "roof from {x}");
-    }
-}
-
-/// Of a closed line what is half in sight or more is cut and selected, and no
-/// less: whichever corner the faces start at, and wherever the rim of what is
-/// before them runs.
-#[test]
-fn half_in_sight_is_enough() {
-    // A roof over the left of a floor over [-1, 1], up to `x`.
-    let cut = |x: f32, p: &[Point3], by: usize| {
-        let pos = [
-            [-1.0, -1.0, 0.0],
-            [1.0, -1.0, 0.0],
-            [1.0, 1.0, 0.0],
-            [-1.0, 1.0, 0.0],
-            [-3.0, -2.0, 1.0],
-            [x, -2.0, 1.0],
-            [x, 2.0, 1.0],
-            [-3.0, 2.0, 1.0],
-        ];
-        let mut faces = vec![vec![0, 1, 2, 3], vec![4, 5, 6, 7]];
-        faces.iter_mut().for_each(|f| f.rotate_left(by));
-        let mut m = Mesh::from_polygons(&pos, &faces).unwrap();
-        let r = knife_project(&mut m, p, &DOWN).unwrap();
-        let low = |v: VertId| m.position(v)[2] == 0.0;
-        let cut = r
-            .cut_edges
-            .iter()
-            .any(|e| low(m.from_vertex(e.halfedge(0))));
-        let inside = (r.inside.iter()).any(|&f| m.face_vertices(f).all(low));
-        (cut, inside)
-    };
-    let square = |s: f32| [[-s, -s, 0.0], [s, -s, 0.0], [s, s, 0.0], [-s, s, 0.0]];
-    for by in 0..4 {
-        for (x, seen) in [
-            (-0.9, true),
-            (-0.1, true),
-            (0.0, true),
-            (0.1, false),
-            (0.9, false),
-        ] {
-            // All round the floor, which is not cut; and a square in it, whose
-            // line and inside are in sight by as much.
-            assert_eq!(
-                cut(x, &square(1.5), by),
-                (false, seen),
-                "roof to {x}, from {by}"
-            );
-            let got = cut(0.5 * x, &square(0.5), by);
-            assert_eq!(got, (seen, seen), "square, roof to {x}, from {by}");
-        }
+        assert_eq!((r.cut_edges.len(), r.inside.len()), (30, 55), "{at:?}");
     }
 }
 
@@ -888,38 +552,17 @@ fn limits_and_predictions() {
         knife_project(&mut m, &p, &DOWN),
         Err(KnifeError::TooComplex)
     );
-    let over = KnifeOptions {
-        closed: true,
-        ..Default::default()
-    };
-    assert_eq!(
-        knife_surface(&mut m, &p, &over),
-        Err(KnifeError::TooComplex)
-    );
     assert_eq!(m, before);
     assert_eq!(predict_knife_faces(&m, Ok(&p), &DOWN), None);
     for (n, k) in [(5, 2), (31, 15), (60, 7)] {
         for g in [1, 3] {
             let p = star(n, k, 0.8);
-            for over in [false, true] {
-                let mut m = grid(g);
-                let o = KnifeOptions {
-                    closed: true,
-                    ..Default::default()
-                };
-                let (most, r) = if over {
-                    let most = predict_knife_surface_faces(&m, &p, &o);
-                    (most, knife_surface(&mut m, &p, &o))
-                } else {
-                    let most = predict_knife_faces(&m, Ok(&p), &DOWN);
-                    (most, knife_project(&mut m, &p, &DOWN))
-                };
-                let r = r.unwrap();
-                assert_eq!((r.trimmed, r.stubs), (0, 0), "{{{n}/{k}}}");
-                upright(&m, 4.0, "star");
-                let (f, most) = (m.num_faces() as u64, most.unwrap());
-                assert_eq!(f, most, "{{{n}/{k}}}, over {over}");
-            }
+            let mut m = grid(g);
+            let most = predict_knife_faces(&m, Ok(&p), &DOWN);
+            let r = knife_project(&mut m, &p, &DOWN).unwrap();
+            assert_eq!((r.trimmed, r.stubs), (0, 0), "{{{n}/{k}}}");
+            upright(&m, 4.0, "star");
+            assert_eq!(Some(m.num_faces() as u64), most, "{{{n}/{k}}}");
         }
     }
 }
@@ -939,13 +582,8 @@ fn helpers_past_many_nodes() {
         .iter()
         .map(|q| [q[0] - 0.5, q[1] + 5.0, 0.0])
         .collect();
-    let o = KnifeProjectOptions {
-        closed: true,
-        through: true,
-        ..DOWN
-    };
     let t = std::time::Instant::now();
-    let r = knife_project(&mut m, &ring, &o).unwrap();
+    let r = knife_project(&mut m, &ring, &DOWN).unwrap();
     println!("LIMIT slot: {:?}", t.elapsed());
     assert_eq!((m.num_faces(), r.inside.len(), r.trimmed), (3, 1, 0));
     assert!(t.elapsed().as_secs() < 30, "{:?}", t.elapsed());
@@ -968,61 +606,24 @@ fn helpers_past_many_nodes() {
     upright(&m, 4.0, "star over many faces");
 }
 
-/// Many points on one straight line within one face are no work.
-#[test]
-fn dense_straight_lines() {
-    for k in 0..2 {
-        let p: Vec<Point3> = (0..60_000)
-            .map(|i| {
-                let mut q = [0.1, 0.1, 0.0];
-                q[k] = -1.5 + 3.0 * i as f32 / 59_999.0;
-                q
-            })
-            .collect();
-        let mut m = grid(1);
-        let t = std::time::Instant::now();
-        knife_project(
-            &mut m,
-            &p,
-            &KnifeProjectOptions {
-                closed: false,
-                ..DOWN
-            },
-        )
-        .unwrap();
-        println!("LIMIT straight {k}: {:?}", t.elapsed());
-        assert_eq!(m.num_faces(), 2);
-        assert!(t.elapsed().as_secs() < 30, "{:?}", t.elapsed());
-        upright(&m, 4.0, "straight");
-    }
-}
-
 /// Whatever the limit, a cut works as without one or leaves the mesh as it
 /// was, edges split before the refusal included.
 #[test]
 fn a_refusal_halfway_changes_nothing() {
-    let line = |n: u32, k: u32| (star(n, k, 0.83), KnifeEnds::Trim);
-    for (p, ends) in [line(5, 2), line(31, 15), (star(9, 4, 0.7), KnifeEnds::Join)] {
+    for p in [star(5, 2, 0.83), star(31, 15, 0.83), star(9, 4, 0.7)] {
         let m = grid(12);
         let (view, thr) = view_of(&m, &DOWN).unwrap();
-        let o = project::Outline::from_points(&view, &p, ends == KnifeEnds::Trim, thr).unwrap();
-        let cuts = || project::cuts(&m, &view, &o, None, thr).unwrap();
+        let o = project::Outline::from_points(&view, &p, thr).unwrap();
+        let cuts = || project::cuts(&m, &view, &o, thr).unwrap();
+        let (sides, ..) = sides_of(&m, &view, &o, &cuts(), thr).unwrap();
         let mut whole = m.clone();
-        cells::apply(
-            &mut whole,
-            cuts(),
-            thr,
-            ends,
-            &cells::Stop::Border,
-            &mut Work::new(),
-        )
-        .unwrap();
+        cells::apply(&mut whole, cuts(), thr, &sides, &mut Work::new()).unwrap();
         let (mut refused, mut cut) = (0, 0);
         for steps in (0..25).map(|k| 1u64 << k) {
             for crossings in [3, 1 << 18] {
                 let mut x = m.clone();
                 let mut work = Work { steps, crossings };
-                match cells::apply(&mut x, cuts(), thr, ends, &cells::Stop::Border, &mut work) {
+                match cells::apply(&mut x, cuts(), thr, &sides, &mut work) {
                     Ok(_) => {
                         assert!(x == whole, "{steps} {crossings}");
                         cut += 1;
@@ -1037,47 +638,6 @@ fn a_refusal_halfway_changes_nothing() {
         }
         assert!(refused > 5 && cut > 0, "{refused} refused, {cut} cut");
     }
-}
-
-/// A line that runs under something: its ends there are loose for a cut of
-/// the visible side, and so carried on.
-#[test]
-fn hidden_ends_carried_on_are_predicted() {
-    let mut m = grid(1);
-    let mut roof = Mesh::grid(1, 1, 0.5, 0.5);
-    for p in roof.positions_mut() {
-        p[2] = 1.0;
-    }
-    m = crate::ops::join_meshes(&[&m, &roof]).unwrap();
-    // Spokes in and out again, joined under the roof only: carried on from
-    // there, each crosses the others.
-    let at = |i: u32, r: f32, turn: f32| {
-        let (y, x) = (std::f32::consts::TAU * i as f32 / 24.0 + turn).sin_cos();
-        [r * x, r * y, 0.0]
-    };
-    let p: Vec<Point3> = (0..24)
-        .step_by(2)
-        .flat_map(|i| {
-            let (a, b) = (i, i + 1);
-            [
-                at(a, 2.0, 0.0),
-                at(a, 0.1, 0.3),
-                at(b, 0.1, 0.3),
-                at(b, 2.0, 0.0),
-            ]
-        })
-        .collect();
-    let o = KnifeProjectOptions {
-        ends: KnifeEnds::Extend,
-        closed: false,
-        ..DOWN
-    };
-    let most = predict_knife_faces(&m, Ok(&p), &o).unwrap();
-    knife_project(&mut m, &p, &o).unwrap();
-    m.validate().unwrap();
-    assert_eq!(m.num_faces() as u64, most);
-    assert!(most > 100, "{most}");
-    assert!(m.num_faces() as u64 <= most, "{} > {most}", m.num_faces());
 }
 
 /// Work that comes to nothing is counted as well: hopeless cuts are refused
@@ -1099,19 +659,15 @@ fn refusals_do_not_take_long() {
         fs.push(vec![4 * k, 4 * k + 1, 4 * k + 2, 4 * k + 3]);
     }
     let mut m = Mesh::from_polygons(&pos, &fs).unwrap();
-    let o = KnifeProjectOptions {
-        through: true,
-        ..DOWN
-    };
     quick("sheets", &mut || {
-        let r = knife_project(&mut m, &circle(65_536, 0.8), &o);
+        let r = knife_project(&mut m, &circle(65_536, 0.8), &DOWN);
         assert_eq!(r, Err(KnifeError::TooComplex));
     });
     // A face with 20,000 corners and a line of 60,000 points over it.
     let rim = circle(20_000, 1.0);
     let mut m = Mesh::from_polygons(&rim, &[(0..20_000).collect::<Vec<u32>>()]).unwrap();
     quick("large face", &mut || {
-        let _ = knife_surface(&mut m, &star(60_001, 3, 0.8), &KnifeOptions::default());
+        let _ = knife_project(&mut m, &star(60_001, 3, 0.8), &DOWN);
     });
 }
 
@@ -1330,249 +886,157 @@ fn said(e: Box<dyn std::any::Any + Send>) -> String {
     }
 }
 
-/// Cuts at which an earlier knife failed a check, each found at random.
+/// Cuts at which an earlier knife failed a check, each found at random, as
+/// lines and outlines of all kinds: here each is a closed one right through.
+/// What comes out of them all stays the same to the bit, so that old sessions
+/// and later versions agree.
 #[test]
 fn cuts_that_failed_before() {
     let all = include_str!("../../../../../testdata/knife/cuts.txt");
     let all: Vec<&str> = all.lines().filter(|l| !l.starts_with('#')).collect();
     assert!(all.len() >= 403);
-    let mut bad = 0;
+    let (mut bad, mut hash) = (0, 0xcbf2_9ce4_8422_2325u64);
     for hex in &all {
-        // ("Kind:" before it: read as cuts of that kind alone.)
-        let run = || match hex.split_once(':') {
-            Some((kind, hex)) => {
-                let mut kinds = check::Kind::ALL.into_iter();
-                let only = kinds.find(|x| format!("{x:?}") == kind);
-                assert!(only.is_some(), "no kind {kind}");
-                check::run_only(&unhex(hex), only, &mut |_, _, _| {})
-            }
-            None => check::run(&unhex(hex)),
-        };
+        // (With a kind of cut before it: "Kind:".)
+        let data = unhex(hex.rsplit(':').next().unwrap());
+        let mut own = hash;
+        let run = std::panic::AssertUnwindSafe(|| {
+            check::run_with(&data, &mut |_, m, r| own = result_hash(own, m, r))
+        });
         let why = match std::panic::catch_unwind(run) {
             Ok(x) => x.lost.first().cloned(),
             Err(e) => Some(said(e)),
         };
+        hash = own;
         if let Some(why) = why {
             bad += 1;
             let end = why.char_indices().rev().nth(200).map_or(0, |x| x.0);
             println!("BAD old {hex}\n    {}", &why[end..]);
         }
     }
+    println!("SAVED {} inputs, {bad} fail, hash {hash:#x}", all.len());
     assert!(bad == 0, "{bad} of {} fail", all.len());
 }
 
-/// So many cuts of each kind by itself, on other inputs than the tests
-/// above: `KNIFE_CUTS` of each, `KNIFE_SEED`; only `KNIFE_KIND`, if given.
+/// Every number of a cut mesh and of what the cut says, on top of `hash`.
+fn result_hash(hash: u64, m: &Mesh, r: &KnifeResult) -> u64 {
+    let mut all: Vec<u32> = Vec::new();
+    for f in m.faces() {
+        all.push(f.0);
+        all.extend(m.face_vertices(f).map(|v| v.0));
+    }
+    let places = m.vertices().flat_map(|v| m.position(v));
+    all.extend(places.map(f32::to_bits));
+    all.extend(r.cut_edges.iter().map(|e| e.0));
+    all.extend(r.inside.iter().map(|f| f.0));
+    all.extend([r.split_faces, r.narrow, r.doubled].map(|n| n as u32));
+    let step = |h: u64, x: u32| (h ^ x as u64).wrapping_mul(0x100_0000_01b3);
+    all.into_iter().fold(hash, step)
+}
+
+/// So many cuts on other inputs than the tests above: `KNIFE_CUTS`, not
+/// counting coarse ones, `KNIFE_SEED`.
 #[test]
-fn every_kind_of_cut_by_itself() {
+fn many_cuts_right_through() {
     let var = |k: &str, or: usize| std::env::var(k).map_or(or, |x| x.parse().unwrap());
     let (cuts, seed) = (var("KNIFE_CUTS", 500), var("KNIFE_SEED", 11));
-    let one = std::env::var("KNIFE_KIND").ok();
-    let mut kinds = check::Kind::ALL.to_vec();
-    kinds.retain(|k| one.as_ref().is_none_or(|x| *x == format!("{k:?}")));
-    assert!(!kinds.is_empty(), "no kind {one:?}");
-    let bad: Vec<String> = std::thread::scope(|s| {
-        let all = kinds.into_iter().map(|only| {
-            s.spawn(move || {
-                let (mut sum, mut bad) = (check::Seen::default(), Vec::new());
-                let (mut round, mut passed) = (0, Vec::new());
-                let mut stopped = Vec::new();
-                // (A failure counts as a cut, so that this ends.)
-                // (Coarse ones don't count, and of the shapes far off only 2 in 5
-                // are cut: some 10 % of the cuts are coarse, not 21.)
-                while sum.cuts - sum.coarse[0] + bad.len() < cuts {
-                    round += 1;
-                    let data = random_bytes(((seed as u64) << 40) + round);
-                    if round % 5 > 1 && check::far_off(&data) {
-                        continue;
-                    }
-                    let run = || check::run_only(&data, Some(only), &mut |_, _, _| {});
-                    let why = match std::panic::catch_unwind(run) {
-                        Ok(mut x) => {
-                            for (_, what) in &mut x.turned_off {
-                                let hex = data.iter().map(|x| format!("{x:02x}"));
-                                *what = format!("{what}\n    {}", hex.collect::<String>());
-                            }
-                            for what in &mut x.other_parts {
-                                let hex = data.iter().map(|x| format!("{x:02x}"));
-                                *what = format!("{only:?}:{} {what}", hex.collect::<String>());
-                            }
-                            for what in &mut x.larger {
-                                let hex = data.iter().map(|x| format!("{x:02x}"));
-                                *what = format!("{only:?}:{} {what}", hex.collect::<String>());
-                            }
-                            for what in &mut x.toss {
-                                let hex = data.iter().map(|x| format!("{x:02x}"));
-                                *what = format!("{only:?}:{} {what}", hex.collect::<String>());
-                            }
-                            if x.let_pass != [0; 5] {
-                                let hex = data.iter().map(|x| format!("{x:02x}"));
-                                passed.push((x.let_pass, hex.collect::<String>()));
-                            }
-                            if x.stops != [0; 4] {
-                                let hex = data.iter().map(|x| format!("{x:02x}"));
-                                stopped.push((x.stops, hex.collect::<String>()));
-                            }
-                            sum.add(&x);
-                            x.lost.first().cloned()
-                        }
-                        Err(e) => Some(said(e)),
-                    };
-                    if let Some(why) = why {
-                        let hex: String = data.iter().map(|x| format!("{x:02x}")).collect();
-                        bad.push((hex, why));
-                    }
+    let (mut sum, mut bad) = (check::Seen::default(), Vec::new());
+    let (mut round, mut passed) = (0, Vec::new());
+    // (A failure counts as a cut, so that this ends. Coarse ones don't, and of
+    // the shapes far off only 2 in 5 are cut: some 10 % of the cuts are
+    // coarse, not 21.)
+    while sum.cuts - sum.coarse[0] + bad.len() < cuts {
+        round += 1;
+        let data = random_bytes(((seed as u64) << 40) + round);
+        if round % 5 > 1 && check::far_off(&data) {
+            continue;
+        }
+        let hex = || -> String { data.iter().map(|x| format!("{x:02x}")).collect() };
+        let why = match std::panic::catch_unwind(|| check::run(&data)) {
+            Ok(mut x) => {
+                for what in &mut x.other_parts {
+                    *what = format!("{} {what}", hex());
                 }
-                bad.sort_by_key(|x| x.0.len());
-                let mut out = format!(
-"KIND {only:?}: {} cuts, {} of them not coarse, {} failures\n",
-sum.cuts,
-sum.cuts - sum.coarse[0],
-bad.len()
-);
-                sum.lost.clear();
-                let mut turned = std::mem::take(&mut sum.turned_off);
-                let parts = std::mem::take(&mut sum.other_parts);
-                let toss = std::mem::take(&mut sum.toss);
-                let larger = std::mem::take(&mut sum.larger);
-                out += &format!("  {sum:?}\n");
-                let all = sum.again_near.iter().sum::<usize>().max(1);
-                out += &format!(
-                    "SKIPPED {only:?}: {:.1} % of {all} ordinary cuts not held against the same one numbered otherwise: {:?} (asked, unsure, not rebuilt)\n",
-                    100.0 * (all - sum.again_near[0].min(all)) as f64 / all as f64,
-                    sum.again_near
-                );
-                // (A thousandth of the cuts is the most that needs no cause.)
-                // (All together. That an open line or one in sight leaves out what
-                // it takes there and back, and says so, is what it is to do.)
-                let told = matches!(only, check::Kind::Open | check::Kind::Sight);
-                let told = if told { sum.let_pass[1] } else { 0 };
-                let excused = sum.let_pass.iter().sum::<usize>() - told;
-                let much = excused * 1000 > sum.cuts - sum.coarse[0];
-                out += &format!(
-                    "LET PASS {only:?}: cuts with an end only one of the two has where two stretches of the drawing meet {}, a stretch there and back {}, one partly hidden {}, the same as the cut from one of two places as near {}, an end at an edge of the mesh shorter than the snapping distance {}; {excused} count, of {}{}\n",
-                    sum.let_pass[0],
-                    sum.let_pass[1],
-                    sum.let_pass[2],
-                    sum.let_pass[3],
-                    sum.let_pass[4],
-                    sum.cuts,
-                    ["", ": TOO MANY"][usize::from(much)]
-                );
-                out += &format!(
-                    "TOSS {only:?}: {} of {} cuts with two places as near that differ{}\n",
-                    toss.len(),
-                    sum.cuts,
-                    ["", ": NEEDS A RULE"][usize::from(toss.len() * 5000 > sum.cuts)]
-                );
-                for what in &toss {
-                    out += &format!("TOSSED {what}\n");
+                if x.let_pass != [0; 3] {
+                    passed.push((x.let_pass, hex()));
                 }
-                out += &format!(
-                    "COARSE {only:?}: {} of {} cuts are far from the origin for their size and the reply says so; numbered otherwise {} of them differ, {:.2} %\n",
-                    sum.coarse[0],
-                    sum.cuts,
-                    sum.coarse[1],
-                    100.0 * sum.coarse[1] as f64 / sum.coarse[0].max(1) as f64
-                );
-                let tried = (sum.cuts + sum.refused).max(1);
-                let share = |n: usize| 100.0 * n as f64 / tried as f64;
-                let names = [
-                    "too few points",
-                    "off the surface",
-                    "no outline",
-                    "too small",
-                    "nothing inside",
-                    "other",
-                ];
-                out += &format!("REFUSED {only:?}: {} of {tried}", sum.refused);
-                for (name, &n) in names.iter().zip(&sum.refusals) {
-                    out += &format!(", {name} {n} ({:.2} %)", share(n));
-                }
-                let [under, twice, bent, more] = sum.measured;
-                out += &format!(
-                    "; measured from the line drawn: under the limit {under}, up to twice it {twice}, not flat and guessed so {bent}, not flat and guessed to be more {more}\n"
-                );
-                for what in larger.iter().take(10) {
-                    out += &format!("LARGER {what}\n");
-                }
-                // (Ten of them, spread over the run.)
-                let share = 100.0 * stopped.len() as f64 / sum.cuts.max(1) as f64;
-                out += &format!(
-                    "STOPS {only:?}: loose ends let pass where the line goes on there and back and the cut says so {}, turns back {}, of pieces no longer than the margin {}, as near as that to the rim of what is in sight {}, in {} of {} cuts, {share:.2} %\n",
-                    sum.stops[0],
-                    sum.stops[1],
-                    sum.stops[2],
-                    sum.stops[3],
-                    stopped.len(),
-                    sum.cuts
-                );
-                for k in 0..stopped.len().min(10) {
-                    let (n, hex) = &stopped[k * stopped.len() / stopped.len().min(10)];
-                    out += &format!("STOPPED {only:?}:{hex} {n:?}\n");
-                }
-                out += &format!(
-                    "SLIVERS {only:?}: cuts with other parts than numbered otherwise: only ones narrower than the margin {}, wider ones too {}, of {}; {} parts in all; only by edges not of the line {}; faces free to start at another corner {}, not flat {}; cut faces with a reversed triangle {}\n",
-                    sum.slivers[0],
-                    sum.slivers[1],
-                    sum.cuts,
-                    sum.slivers[2],
-                    sum.slivers[3],
-                    sum.turns[0],
-                    sum.turns[1],
-                    sum.reversed
-                );
-                for what in parts.iter().take(4) {
-                    out += &format!("PARTS {what}\n");
-                }
-                if only == check::Kind::Sight {
-                    let [asked, between, dim, both] = sum.shared;
-                    out += &format!(
-                        "HALVES {only:?}: of {asked} parts inside {between} are between two and three fifths in sight, {:.2} % ({dim} of them known by less than four fifths), {both} not named as they go on outside; numbered otherwise {} of {} cuts differ by such; faces asked for the line cut {}, left out {}, and not as it meets itself {}\n",
-                        100.0 * between as f64 / asked.max(1) as f64,
-                        sum.halves,
-                        sum.cuts,
-                        sum.pieces[0],
-                        sum.pieces[1],
-                        sum.pieces[2]
-                    );
-                }
-                for (n, hex) in passed.iter().take(10) {
-                    out += &format!("PASSED {only:?}:{hex} {n:?}\n");
-                }
-                if only == check::Kind::Surface {
-                    out += &format!(
-                        "SHORT {only:?}: {} of {} ends not reached, as they are drawn to and straight back from\n",
-                        sum.short_of,
-                        2 * sum.joined
-                    );
-                    out += &format!(
-                        "EITHER {only:?}: {} cuts with a step that could go either way round\n",
-                        sum.either
-                    );
-                    // (For information: nothing fails by it.)
-                    out += &format!(
-                        "REVERSED {only:?}: {:?} (the same, off, off and aimed anew, refused, stopped by an assertion)\n",
-                        sum.turned
-                    );
-                    turned.sort_by(|a, b| b.0.total_cmp(&a.0));
-                    for (off, what) in turned.iter().take(5) {
-                        let (what, hex) = what.rsplit_once("\n    ").unwrap();
-                        out += &format!("REVERSED {off:.1} snapping distances: {what} Surface:{hex}\n");
-                    }
-                }
-                for (hex, why) in bad.iter().take(200) {
-                    let end = why.char_indices().rev().nth(200).map_or(0, |x| x.0);
-                    out += &format!("BAD {only:?}:{hex}\n    {}\n", &why[end..]);
-                }
-                print!("{out}");
-                (!bad.is_empty()).then(|| format!("{only:?}: {} failures", bad.len()))
-            })
-        });
-        let all: Vec<_> = all.collect();
-        all.into_iter().filter_map(|x| x.join().unwrap()).collect()
-    });
-    assert!(bad.is_empty(), "{bad:?}");
+                sum.add(&x);
+                x.lost.first().cloned()
+            }
+            Err(e) => Some(said(e)),
+        };
+        if let Some(why) = why {
+            bad.push((hex(), why));
+        }
+    }
+    bad.sort_by_key(|x| x.0.len());
+    println!(
+        "KIND Through: {} cuts, {} of them not coarse, {} failures",
+        sum.cuts,
+        sum.cuts - sum.coarse[0],
+        bad.len()
+    );
+    sum.lost.clear();
+    let parts = std::mem::take(&mut sum.other_parts);
+    println!("  {sum:?}");
+    let all = sum.again_near.iter().sum::<usize>().max(1);
+    println!(
+        "SKIPPED {:.1} % of {all} ordinary cuts not held against the same one numbered otherwise: {:?} (asked, unsure, not rebuilt)",
+        100.0 * (all - sum.again_near[0].min(all)) as f64 / all as f64,
+        sum.again_near
+    );
+    // (A thousandth of the cuts, all together, is the most that needs no
+    // cause.)
+    let excused = sum.let_pass.iter().sum::<usize>();
+    let much = excused * 1000 > sum.cuts - sum.coarse[0];
+    println!(
+        "LET PASS cuts with an end only one of the two has where two stretches of the drawing meet {}, a stretch there and back {}, an end at an edge of the mesh shorter than the snapping distance {}; {excused} of {}{}",
+        sum.let_pass[0],
+        sum.let_pass[1],
+        sum.let_pass[2],
+        sum.cuts,
+        ["", ": TOO MANY"][usize::from(much)]
+    );
+    println!(
+        "COARSE {} of {} cuts are far from the origin for their size and the reply says so; numbered otherwise {} of them differ, {:.2} %",
+        sum.coarse[0],
+        sum.cuts,
+        sum.coarse[1],
+        100.0 * sum.coarse[1] as f64 / sum.coarse[0].max(1) as f64
+    );
+    let names = ["too few points", "no outline", "too small", "other"];
+    let refused: Vec<String> = (names.iter().zip(&sum.refusals))
+        .map(|(name, n)| format!("{name} {n}"))
+        .collect();
+    println!(
+        "REFUSED {} of {}: {}; measured from the line drawn {}",
+        sum.refused,
+        sum.cuts + sum.refused,
+        refused.join(", "),
+        sum.measured
+    );
+    println!(
+        "SLIVERS cuts with other parts than numbered otherwise: only ones narrower than the margin {}, wider ones too {}, of {}; {} parts in all; only by edges not of the line {}; faces free to start at another corner {}, not flat {}; cut faces with a reversed triangle {}",
+        sum.slivers[0],
+        sum.slivers[1],
+        sum.cuts,
+        sum.slivers[2],
+        sum.slivers[3],
+        sum.turns[0],
+        sum.turns[1],
+        sum.reversed
+    );
+    for what in parts.iter().take(4) {
+        println!("PARTS {what}");
+    }
+    for (n, hex) in passed.iter().take(10) {
+        println!("PASSED {hex} {n:?}");
+    }
+    for (hex, why) in bad.iter().take(200) {
+        let end = why.char_indices().rev().nth(200).map_or(0, |x| x.0);
+        println!("BAD Through:{hex}\n    {}", &why[end..]);
+    }
+    assert!(bad.is_empty(), "{} failures", bad.len());
 }
 
 /// The one swap of a part's side on a closed shape that the check once
@@ -1590,7 +1054,7 @@ fn a_swapped_side_on_a_closed_shape_is_found() {
             let seen = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 check::run_with(&data, &mut |x, m, r| {
                     at += 1;
-                    if at != cut + 1 || !x.closed {
+                    if at != cut + 1 {
                         return;
                     }
                     let had = r.inside.clone();
@@ -1604,8 +1068,8 @@ fn a_swapped_side_on_a_closed_shape_is_found() {
                     let sides = m.face_halfedges(f).count();
                     let cut = m.face_halfedges(f).filter(|h| on(h.0 >> 1)).count();
                     what = Some(format!(
-                        "cut {at} kind {} closed mesh {} near {} narrow {narrow} {f:?}: {cut} of {sides} edges on the line; inside {} of {}, {} on the line, doubled {} stubs {} narrow {} unsure {}",
-                        x.kind,
+                        "cut {at} line {} closed mesh {} near {} narrow {narrow} {f:?}: {cut} of {sides} edges on the line; inside {} of {}, {} on the line, doubled {} stubs {} narrow {} unsure {}",
+                        x.line,
                         check::closed(x.mesh),
                         x.near,
                         had.len(),
@@ -1623,10 +1087,7 @@ fn a_swapped_side_on_a_closed_shape_is_found() {
                 Err(_) => found += 1,
                 Ok(x) => {
                     missed += 1;
-                    println!(
-                        "MISSED {k} {what}: parted {:?} asked {:?}",
-                        x.parted, x.asked[0]
-                    );
+                    println!("MISSED {k} {what}: asked {:?}", x.asked[0]);
                 }
             }
         }
@@ -1696,25 +1157,6 @@ fn spoil(
         .faces()
         .filter(|f| n[of[f.index()] as usize] > 1)
         .collect();
-    // (Of an open line nothing is inside, so no side can be the wrong one:
-    // instead an edge beside the line is named that is none of it.)
-    if kind == "extra" {
-        let mut on = vec![false; m.vertex_slots()];
-        for e in &r.cut_edges {
-            for k in [0, 1] {
-                on[m.from_vertex(e.halfedge(k)).index()] = true;
-            }
-        }
-        let ends = |e: EdgeId| [0, 1].map(|k| on[m.from_vertex(e.halfedge(k)).index()]);
-        let some: Vec<EdgeId> = (m.edges())
-            .filter(|&e| ends(e).contains(&true) && r.cut_edges.binary_search(&e).is_err())
-            .collect();
-        let e = *some.get(k % some.len().max(1))?;
-        let by = check::away_from(&check::places(m, &[e]), &check::places(m, &r.cut_edges));
-        r.cut_edges.push(e);
-        r.cut_edges.sort_unstable();
-        return Some((by <= 7.72 * was.thr, by / was.thr));
-    }
     if parts.is_empty() {
         return None;
     }
@@ -1728,7 +1170,6 @@ fn spoil(
     let narrow = 4.0 * m.face_area(f) as f64 <= 24.0 * was.thr * around as f64;
     match kind {
         "swap" => {
-            // (Of a line that is not closed nothing is inside.)
             if r.inside.is_empty() {
                 return None;
             }
@@ -1854,14 +1295,10 @@ fn spoil(
 
 /// The check finds what is wrong: one fault of a kind made after (or, for a
 /// piece of the line left out, in) a cut of each input. More inputs with
-/// `KNIFE_SPOIL`. Each kind of cut by itself: of those that must be right
-/// (right through, and over the surface) hardly any fault may be missed.
+/// `KNIFE_SPOIL`. Hardly any may be missed.
 #[test]
 fn the_check_finds_faults() {
-    let bad: Vec<String> = std::thread::scope(|s| {
-        let all = check::Kind::ALL.map(|only| s.spawn(move || find_faults(only)));
-        all.into_iter().flat_map(|x| x.join().unwrap()).collect()
-    });
+    let bad = find_faults();
     assert!(bad.is_empty(), "{bad:?}");
 }
 
@@ -1876,11 +1313,7 @@ fn what_foretelling_costs() {
         [0.45, 0.4, 0.0],
         [-0.3, 0.5, 0.0],
     ];
-    let o = KnifeProjectOptions {
-        through: true,
-        closed: true,
-        ..Default::default()
-    };
+    let o = DOWN;
     for [seg, rings] in [[64, 32], [700, 360]] {
         let m = Mesh::uv_sphere(1.0, seg, rings);
         let least = |f: &mut dyn FnMut() -> u64| {
@@ -1893,9 +1326,8 @@ fn what_foretelling_costs() {
         };
         let told = least(&mut || predict_knife_faces(&m, Ok(&line), &o).unwrap());
         let (view, thr) = view_of(&m, &o).unwrap();
-        let outline = project::Outline::from_points(&view, &line, true, thr).unwrap();
-        let sides =
-            least(&mut || project::inside_faces(&m, &view, &outline, false, thr).len() as u64);
+        let outline = project::Outline::from_points(&view, &line, thr).unwrap();
+        let sides = least(&mut || project::inside_faces(&m, &view, &outline, thr).len() as u64);
         let mut copies = vec![m.clone(); 5];
         let cut = least(&mut || {
             let mut m = copies.pop().unwrap();
@@ -1983,21 +1415,18 @@ fn thin_parts_gone(was: &Mesh, now: &Mesh, margin: f64) -> Option<usize> {
     gone.iter().all(|x| thin(&x.1)).then_some(gone.len())
 }
 
-/// All of the cuts of the input in `KNIFE_SHOW`, "Kind:bytes": the mesh before
+/// All of the cuts of the input in `KNIFE_SHOW`: the mesh before
 /// and after each, and what was cut.
 #[test]
 fn show_a_cut() {
     let Ok(show) = std::env::var("KNIFE_SHOW") else {
         return;
     };
-    let (kind, hex) = show.split_once(':').unwrap();
-    let only = check::Kind::ALL
-        .into_iter()
-        .find(|x| format!("{x:?}") == kind);
+    let hex = show.rsplit(':').next().unwrap();
     check::SHOW.set(true);
     let run = || {
-        check::run_only(&unhex(hex), only, &mut |x, m, r| {
-            println!("SHOW thr {} kind {} closed {}", x.thr, x.kind, x.closed);
+        check::run_with(&unhex(hex), &mut |x, m, r| {
+            println!("SHOW thr {} line {}", x.thr, x.line);
             println!(
                 "SHOW trimmed {} doubled {} stubs {} narrow {}",
                 r.trimmed, r.doubled, r.stubs, r.narrow
@@ -2019,22 +1448,20 @@ fn show_a_cut() {
     }
 }
 
-fn find_faults(only: check::Kind) -> Vec<String> {
+fn find_faults() -> Vec<String> {
     use std::collections::BTreeMap;
     use std::fmt::Write;
     let rounds = std::env::var("KNIFE_SPOIL").map_or(300, |x| x.parse().unwrap());
     let input = |round: u64| random_bytes(0x5_0000_0001 + round);
     // (What is found without a fault proves nothing.)
     let clean = |round: u64| {
-        std::panic::catch_unwind(|| check::run_only(&input(round), Some(only), &mut |_, _, _| {}))
-            .is_ok_and(|x| x.lost.is_empty())
+        std::panic::catch_unwind(|| check::run(&input(round))).is_ok_and(|x| x.lost.is_empty())
     };
     let good: Vec<u64> = (0..rounds).filter(|&k| clean(k)).collect();
-    let mut out = format!("SPOIL {only:?}: {} of {rounds} inputs\n", good.len());
+    let mut out = format!("SPOIL: {} of {rounds} inputs\n", good.len());
     let (mut bad, mut holds) = (Vec::new(), true);
-    let first = ["swap", "extra"][usize::from(matches!(only, check::Kind::Open))];
     for kind in [
-        first, "piece", "edge", "join", "turn", "uv", "shift", "name",
+        "swap", "piece", "edge", "join", "turn", "uv", "shift", "name",
     ] {
         // What finds them; faults found and not, for each kind of cut.
         let mut by = BTreeMap::<String, usize>::new();
@@ -2044,17 +1471,16 @@ fn find_faults(only: check::Kind) -> Vec<String> {
         // The same without the classes below the margin.
         let mut all = [0; 2];
         // Faults not found where something is let pass that is not without them.
-        let mut through = [0; 10];
+        let mut through = [0; 3];
         for &round in &good {
             let data = input(round);
             let k = round as usize * 7919 + 13;
             let name = |x: &check::Before, narrow: bool| {
-                let over = ["line", "line", "cutter"][x.kind];
-                let line = ["open", "closed"][usize::from(x.closed)];
+                let over = ["cutter", "line"][usize::from(x.line)];
                 let size = ["far off or of odd size: ", ""][usize::from(x.near)];
                 let shape = ["open", "closed"][usize::from(check::closed(x.mesh))];
                 format!(
-                    "{size}{}{over}, {line}, {shape} mesh",
+                    "{size}{}{over}, {shape} mesh",
                     ["", "narrow: "][usize::from(narrow)]
                 )
             };
@@ -2067,7 +1493,7 @@ fn find_faults(only: check::Kind) -> Vec<String> {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 if let Some(first) = ["piece", "edge"].iter().position(|x| *x == kind) {
                     let mut clean = Vec::new();
-                    check::run_only(&data, Some(only), &mut |x, m, r| {
+                    check::run_with(&data, &mut |x, m, r| {
                         clean.push((m.clone(), name(x, false), r.clone(), x.thr))
                     });
                     // (Where every cut is refused there is none to spoil.)
@@ -2078,7 +1504,7 @@ fn find_faults(only: check::Kind) -> Vec<String> {
                     // (A cut that panics is the one not reached.)
                     at = clean.first().map(|x| x.1.clone());
                     let (mut cut, mut same) = (0, true);
-                    let spoilt = check::run_only(&data, Some(only), &mut |_, m, r| {
+                    let spoilt = check::run_with(&data, &mut |_, m, r| {
                         // (One along an edge of the mesh changes only what
                         // is said of it. That the knife is unsure is harm, as
                         // the check stops at it.)
@@ -2136,7 +1562,7 @@ fn find_faults(only: check::Kind) -> Vec<String> {
                     return spoilt;
                 }
                 let mut cut = 0;
-                check::run_only(&data, Some(only), &mut |x, m, r| {
+                check::run_with(&data, &mut |x, m, r| {
                     cut += 1;
                     if at.is_none() {
                         let had = r.inside.clone();
@@ -2165,7 +1591,7 @@ fn find_faults(only: check::Kind) -> Vec<String> {
                 let own = x.unasked.iter().find(|x| (x.0, x.1) == f);
                 unasked = own.map_or(0, |x| x.2);
             }
-            let excused = (result.as_ref().ok()).map(|x| [&x.let_pass[..], &x.stops[..]].concat());
+            let excused = (result.as_ref().ok()).map(|x| x.let_pass);
             let why = match result {
                 Err(e) => Some(said(e)),
                 Ok(_) => why,
@@ -2194,8 +1620,7 @@ fn find_faults(only: check::Kind) -> Vec<String> {
                 let text: Vec<&str> = text.split_whitespace().take(5).collect();
                 *by.entry(text.join(" ")).or_default() += 1;
             } else {
-                let excuses = |x: &check::Seen| [&x.let_pass[..], &x.stops[..]].concat();
-                let had = excuses(&check::run_only(&data, Some(only), &mut |_, _, _| {}));
+                let had = check::run(&data).let_pass;
                 let now = excused.unwrap_or_default();
                 let more: Vec<usize> = (now.iter().zip(had))
                     .map(|(n, m)| n.saturating_sub(m))
@@ -2206,7 +1631,7 @@ fn find_faults(only: check::Kind) -> Vec<String> {
                 let hex: String = data.iter().map(|x| format!("{x:02x}")).collect();
                 writeln!(
                     out,
-                    "MISSED {only:?} {kind} {at}: gap {gap:.1?} not asked {unasked} let pass {more:?} {hangs}{hex}"
+                    "MISSED {kind} {at}: gap {gap:.1?} not asked {unasked} let pass {more:?} {hangs}{hex}"
                 )
                 .unwrap();
                 missed += usize::from(!at.contains(':'));
@@ -2215,50 +1640,39 @@ fn find_faults(only: check::Kind) -> Vec<String> {
         }
         writeln!(
             out,
-            "EXCUSED {only:?} {kind}: faults not found with one more of each excuse (LET PASS, then STOPS): {through:?}"
+            "EXCUSED {kind}: faults not found with one more of each excuse (LET PASS): {through:?}"
         )
         .unwrap();
         for (at, [found, missed]) in count {
-            writeln!(
-                out,
-                "SPOIL {only:?} {kind}, {at}: {found} found, {missed} missed"
-            )
-            .unwrap();
+            writeln!(out, "SPOIL {kind}, {at}: {found} found, {missed} missed").unwrap();
         }
         for (why, n) in by {
             writeln!(out, "SPOIL    {n} by {why:?}").unwrap();
         }
         writeln!(
             out,
-            "SPOIL {only:?} {kind}: ordinary {missed} missed of {made}; before the classes below the margin {} of {}",
+            "SPOIL {kind}: ordinary {missed} missed of {made}; before the classes below the margin {} of {}",
             all[1], all[0]
         )
         .unwrap();
-        let ships = matches!(only, check::Kind::Through | check::Kind::Surface);
         // (A side taken for the other or a piece of the line lost, on a
         // closed mesh, may not be missed at all.)
         let never = ["swap", "piece"].contains(&kind) && never > 0;
         // (An edge left out of the reply alone: only counted yet.)
         let fails = kind != "name" && (missed * 100 > made || never);
         holds &= !fails;
-        if ships && fails {
-            bad.push(format!("{only:?} {kind}: {missed} missed of {made}"));
+        if fails {
+            bad.push(format!("{kind}: {missed} missed of {made}"));
         }
     }
-    writeln!(
-        out,
-        "ROW {only:?} {}",
-        ["fails", "holds"][usize::from(holds)]
-    )
-    .unwrap();
+    writeln!(out, "ROW {}", ["fails", "holds"][usize::from(holds)]).unwrap();
     print!("{out}");
     bad
 }
 
-/// Random bytes read as cuts ([`check::run`]): lines over the surface,
-/// projected ones and outlines of other meshes, near and far from the
-/// origin, coarse and fine thresholds, all kinds of ends. More rounds with
-/// `KNIFE_ROUNDS`, others with `KNIFE_SEED`.
+/// Random bytes read as cuts ([`check::run`]): closed lines and outlines of
+/// other meshes, near and far from the origin, coarse and fine thresholds. More
+/// rounds with `KNIFE_ROUNDS`, others with `KNIFE_SEED`.
 #[test]
 fn random_cuts_keep_what_they_must() {
     let var = |k: &str, or: u64| std::env::var(k).map_or(or, |x| x.parse().unwrap());
@@ -2279,220 +1693,6 @@ fn random_cuts_keep_what_they_must() {
     assert!(sum.cuts as u64 > rounds, "{sum:?}");
 }
 
-/// Behind something else nothing is left of a line, not a point on an edge
-/// either; what is in sight is cut as if all were.
-#[test]
-fn hidden_pieces_leave_no_points() {
-    let mut roof = Mesh::grid(1, 1, 1.0, 3.0);
-    for p in roof.positions_mut() {
-        *p = [p[0] + 0.6, p[1], 1.0];
-    }
-    let mut m = crate::ops::join_meshes(&[&grid(4), &roof]).unwrap();
-    let c = circle(12, 0.7);
-    let most = predict_knife_faces(&m, Ok(&c), &DOWN);
-    let r = knife_project(&mut m, &c, &DOWN).unwrap();
-    m.validate().unwrap();
-    assert_eq!(most, Some(m.num_faces() as u64));
-    assert!(m.num_faces() > 17 && r.trimmed == 0, "{r:?}");
-    // (The roof is in sight itself.)
-    let floor = || (r.new_vertices.iter()).filter(|&&v| m.position(v)[2] == 0.0);
-    assert!(floor().count() > 0);
-    for &v in floor() {
-        assert!(m.position(v)[0] <= 0.5, "{:?}", m.position(v));
-    }
-    let mut ways = vec![0; m.vertex_slots()];
-    for e in m.edges() {
-        for k in [0, 1] {
-            ways[m.from_vertex(e.halfedge(k)).index()] += 1;
-        }
-    }
-    // (Where the line bends in a face it has two.)
-    let on = |p: Point3| p[2] == 0.0 && (p[0] * 2.0).fract() == 0.0;
-    for &v in r.new_vertices.iter().filter(|&&v| on(m.position(v))) {
-        assert!(ways[v.index()] > 2, "{:?}", m.position(v));
-    }
-    assert!(!r.inside.is_empty());
-}
-
-/// The middle of a square is on its diagonal: a line that ends there goes on
-/// from there like any other.
-#[test]
-fn an_end_on_a_diagonal_goes_on() {
-    let pts = [[0.75, 0.3, 0.0], [0.25, 0.25, 0.0]];
-    for over in [true, false] {
-        let mut m = grid(4);
-        let r = if over {
-            let o = KnifeOptions {
-                ends: KnifeEnds::Extend,
-                ..Default::default()
-            };
-            knife_surface(&mut m, &pts, &o)
-        } else {
-            let o = KnifeProjectOptions {
-                closed: false,
-                ends: KnifeEnds::Extend,
-                ..DOWN
-            };
-            knife_project(&mut m, &pts, &o)
-        };
-        let r = r.unwrap();
-        m.validate().unwrap();
-        assert_eq!(r.trimmed + r.stubs, 0, "{r:?}");
-        let line = check::places(&m, &r.cut_edges);
-        let x = line.iter().flatten().map(|p| p[0]);
-        let (from, to) = (x.clone().fold(2.0, f64::min), x.fold(-2.0, f64::max));
-        assert_eq!((from, to), (0.0, 1.0), "over the surface: {over}");
-        let near = |e: &[[f64; 3]; 2]| check::from_edge([0.25, 0.25, 0.0], *e) < 1e-6;
-        assert!(line.iter().any(near), "{line:?}");
-    }
-}
-
-/// A face with corners in the middle of its straight sides: whichever it starts
-/// at, a line gets to its outline, though a triangle's diagonal lies along
-/// that, and one along a diagonal inside goes on to it.
-#[test]
-fn the_corner_a_face_starts_at_does_not_matter() {
-    let ring = [
-        [-1.0, -1.0, 0.0],
-        [0.0, -1.0, 0.0],
-        [1.0, -1.0, 0.0],
-        [1.0, 0.0, 0.0],
-        [1.0, 1.0, 0.0],
-        [0.0, 1.0, 0.0],
-        [-1.0, 1.0, 0.0],
-        [-1.0, 0.0, 0.0],
-    ];
-    let to_side = [[0.5, -1.0, 0.0], [-1.0, 0.5, 0.0]];
-    let along = [[-0.5, -0.5, 0.0], [0.25, 0.25, 0.0]];
-    for (by, over) in (0..16).map(|i| (i / 2, i % 2 == 0)) {
-        let mut face: Vec<u32> = (0..8).collect();
-        face.rotate_left(by);
-        for (pts, ends, long) in [
-            (to_side, KnifeEnds::Trim, 1.5),
-            (to_side, KnifeEnds::Extend, 1.5),
-            (along, KnifeEnds::Extend, 2.0),
-        ] {
-            let mut m = Mesh::from_polygons(&ring, std::slice::from_ref(&face)).unwrap();
-            let r = if over {
-                let o = KnifeOptions {
-                    ends,
-                    ..Default::default()
-                };
-                knife_surface(&mut m, &pts, &o)
-            } else {
-                let o = KnifeProjectOptions {
-                    closed: false,
-                    ends,
-                    ..DOWN
-                };
-                knife_project(&mut m, &pts, &o)
-            };
-            let r = r.unwrap();
-            m.validate().unwrap();
-            let what = format!("{ends:?} from corner {by}, over the surface: {over}");
-            assert_eq!((m.num_faces(), r.trimmed), (2, 0), "{what}");
-            let line = check::places(&m, &r.cut_edges);
-            let own: f64 = line.iter().map(|&[a, b]| check::from_edge(a, [b; 2])).sum();
-            assert!((own - long * 2f64.sqrt()).abs() < 1e-4, "{what}: {own}");
-        }
-    }
-}
-
-/// A way that goes round the far side from one end and the short one from the
-/// other, or gets there from one alone: the line is the same drawn backwards.
-#[test]
-fn the_shorter_way_is_taken_from_either_end() {
-    let (mut pos, mut faces, mut name) = (Vec::<Point3>::new(), Vec::new(), "");
-    let mut seen = 0;
-    let text = include_str!("../../../../../testdata/knife/ways.txt");
-    for l in text.lines().filter(|l| !l.starts_with('#')) {
-        let (kind, rest) = l.split_once(' ').unwrap_or((l, ""));
-        let all: Vec<f32> = rest.split(' ').filter_map(|x| x.parse().ok()).collect();
-        match kind {
-            "p" => pos.push([all[0], all[1], all[2]]),
-            "f" => faces.push(all.iter().map(|&x| x as u32).collect::<Vec<u32>>()),
-            "l" => {
-                let m = Mesh::from_polygons(&pos, &faces).unwrap();
-                let o = KnifeOptions::default();
-                let thr = threshold(&m, None).unwrap();
-                let ends = [[all[0], all[1], all[2]], [all[3], all[4], all[5]]];
-                let both = |once: bool| {
-                    check::ONCE.set(once);
-                    let lines = [ends, [ends[1], ends[0]]].map(|line| {
-                        let mut m = m.clone();
-                        let r = knife_surface(&mut m, &line, &o);
-                        r.ok().map(|r| check::places(&m, &r.cut_edges))
-                    });
-                    check::ONCE.set(false);
-                    lines
-                };
-                let off = |a: &[[[f64; 3]; 2]], b: &[[[f64; 3]; 2]]| {
-                    check::away_from(a, b).max(check::away_from(b, a)) / thr
-                };
-                let [Some(a), Some(b)] = both(false) else {
-                    panic!("{name}: no way");
-                };
-                assert!(off(&a, &b) <= 2.0 * 5.72, "{name}: off by {}", off(&a, &b));
-                // (Walked from one end alone it is not so.)
-                match both(true) {
-                    [Some(a), Some(b)] => assert!(off(&a, &b) > 1000.0, "{name}: the same"),
-                    [None, None] => panic!("{name}: no way from either end"),
-                    _ => {}
-                }
-                seen += 1;
-            }
-            _ => (name, pos, faces) = (l, Vec::new(), Vec::new()),
-        }
-    }
-    assert_eq!(seen, 3);
-}
-
-/// What it costs to walk long ways from both ends: a cut over a ball and what
-/// is foretold of it, with and without. (Printed: a time is no test.)
-#[test]
-fn what_the_shorter_way_costs() {
-    let at = |a: f32| {
-        [
-            a.to_radians().cos(),
-            a.to_radians().sin() * 0.8,
-            a.to_radians().sin() * 0.6,
-        ]
-    };
-    for [seg, rings] in [[64, 32], [700, 360]] {
-        let m = Mesh::uv_sphere(1.0, seg, rings);
-        // (Of ways this far round the last alone is walked twice.)
-        for turn in [60.0, 150.0, 172.0] {
-            let line = [at(10.0), at(10.0 + turn)];
-            let o = KnifeOptions::default();
-            let mut ms = [[f64::INFINITY; 2]; 2];
-            for _ in 0..7 {
-                for once in [true, false] {
-                    check::ONCE.set(once);
-                    let mut copy = m.clone();
-                    let t = std::time::Instant::now();
-                    let told = predict_knife_surface_faces(&m, &line, &o).unwrap();
-                    let foretold = t.elapsed().as_secs_f64() * 1e3;
-                    let t = std::time::Instant::now();
-                    let r = knife_surface(&mut copy, &line, &o).unwrap();
-                    let cut = t.elapsed().as_secs_f64() * 1e3;
-                    assert!(told > 0 && r.split_faces > 0);
-                    let own = &mut ms[usize::from(!once)];
-                    *own = [own[0].min(foretold), own[1].min(cut)];
-                }
-            }
-            check::ONCE.set(false);
-            println!(
-                "WAYS {} faces, {turn} degrees: foretold {:.3} ms, once {:.3}; the cut {:.3} ms, once {:.3}",
-                m.num_faces(),
-                ms[1][0],
-                ms[0][0],
-                ms[1][1],
-                ms[0][1]
-            );
-        }
-    }
-}
-
 /// Points within the threshold of each other become the same one whichever way
 /// round the line is drawn, and so does what is led over it.
 #[test]
@@ -2507,7 +1707,7 @@ fn an_outline_is_the_same_drawn_backwards() {
         [-0.27, 0.4, 0.0],
     ];
     let places = |p: &[Point3]| {
-        let o = project::Outline::from_points(&view, p, true, 0.1).unwrap();
+        let o = project::Outline::from_points(&view, p, 0.1).unwrap();
         let mut all = o.all();
         all.sort_by(|a, b| a.partial_cmp(b).unwrap());
         all
@@ -2519,113 +1719,20 @@ fn an_outline_is_the_same_drawn_backwards() {
     assert_eq!(all.len(), 6, "{all:?}");
 }
 
-/// A corner the surface passes twice, one way on up and one down, both as
-/// straight ahead: which is taken does not hang on how the faces are numbered.
-#[test]
-fn two_ways_as_straight_go_by_place() {
-    let pos = [
-        [0.0, 0.0, 0.0],
-        [-1.0, 0.0, 0.0],
-        [0.25, 1.0, 0.25],
-        [1.0, 0.0, 0.5],
-        [0.25, -1.0, 0.25],
-        [-1.0, 0.0, 0.75],
-        [0.25, 1.0, -0.125],
-        [1.0, 0.0, -0.5],
-        [-0.5, -1.0, 0.25],
-        [2.0, 0.0, 1.0],
-        [2.0, 0.0, -1.0],
-    ];
-    let mut faces: Vec<Vec<u32>> = (1..9).map(|i| vec![0, i, i % 8 + 1]).collect();
-    faces.extend([[2, 9, 3], [3, 9, 4], [6, 10, 7], [7, 10, 8]].map(|f| f.to_vec()));
-    for turn in 0..2 * faces.len() {
-        let mut fs = faces.clone();
-        fs.rotate_left(turn / 2);
-        if turn % 2 == 1 {
-            fs.reverse();
-        }
-        let cut = |z: f32| {
-            let mut m = Mesh::from_polygons(&pos, &fs).unwrap();
-            let line = [[-1.0, 0.0, 0.0], [2.0, 0.0, z]];
-            knife_surface(&mut m, &line, &KnifeOptions::default()).map(|r| r.cut_edges.len())
-        };
-        // (Up is where the way does not go, so what is there is not reached,
-        // but from there.)
-        check::ONCE.set(true);
-        let two = [-1.0, 1.0].map(cut);
-        check::ONCE.set(false);
-        assert_eq!(two[0], Ok(3), "down, faces turned by {turn}");
-        let up = &two[1];
-        assert!(
-            matches!(up, Err(KnifeError::OffSurface(_))),
-            "{up:?}, by {turn}"
-        );
-        assert_eq!([-1.0, 1.0].map(cut), [Ok(3), Ok(3)], "by {turn}");
-    }
-}
-
-/// A hidden piece crosses an edge of the mesh that the line runs along: its
-/// point there goes, and the edge is still named, as far as the line goes.
-#[test]
-fn an_edge_along_the_line_stays_named() {
-    let mut roofs = [Mesh::grid(1, 1, 3.0, 0.9), Mesh::grid(1, 1, 3.0, 0.9)];
-    for (roof, y) in roofs.iter_mut().zip([-0.55, 0.55]) {
-        for p in roof.positions_mut() {
-            *p = [p[0], p[1] + y, 1.0];
-        }
-    }
-    let [a, b] = &roofs;
-    let mut m = crate::ops::join_meshes(&[&grid(4), a, b]).unwrap();
-    let line = [
-        [-0.75, 0.0, 2.0],
-        [0.75, 0.0, 2.0],
-        [0.75, -0.8, 2.0],
-        [0.2, -0.8, 2.0],
-        [0.2, 0.8, 2.0],
-        [-0.75, 0.8, 2.0],
-    ];
-    let r = knife_project(&mut m, &line, &DOWN).unwrap();
-    m.validate().unwrap();
-    let floor = check::places(&m, &r.cut_edges);
-    let mut floor: Vec<[f64; 2]> = (floor.iter())
-        .filter(|e| e[0][2] == 0.0)
-        .map(|[a, b]| {
-            assert!(a[1] == 0.0 && b[1] == 0.0, "{a:?} {b:?}");
-            [a[0].min(b[0]), a[0].max(b[0])]
-        })
-        .collect();
-    floor.sort_by(|a, b| a[0].total_cmp(&b[0]));
-    assert_eq!(floor, [[-0.75, -0.5], [-0.5, 0.0], [0.0, 0.5], [0.5, 0.75]]);
-    let new = (r.new_vertices.iter()).filter(|&&v| m.position(v)[2] == 0.0);
-    assert_eq!(new.count(), 2);
-}
-
 /// Along an axis half the faces of a box are seen edge-on: that alone leaves
 /// nothing to guess.
 #[test]
 fn a_box_seen_straight_on_is_sure() {
-    let zig = [[-0.9, 0.1, 0.0], [0.2, 0.2, 0.0], [0.9, -0.1, 0.0]];
     let square = [
         [-0.2, -0.2, 0.0],
         [0.7, -0.2, 0.0],
         [0.7, 0.2, 0.0],
         [-0.2, 0.2, 0.0],
     ];
-    for (pts, closed) in [(&zig[..], false), (&square[..], true)] {
-        for through in [false, true] {
-            let mut m = Mesh::cube(1.0);
-            let o = KnifeProjectOptions {
-                direction: [0.0, 0.0, -1.0],
-                through,
-                closed,
-                ..Default::default()
-            };
-            let r = knife_project(&mut m, pts, &o).unwrap();
-            assert_eq!(r.unsure, 0, "closed {closed}, through {through}");
-            assert_eq!(r.trimmed, 0, "closed {closed}, through {through}");
-            assert!(m.num_faces() > 6);
-        }
-    }
+    let mut m = Mesh::cube(1.0);
+    let r = knife_project(&mut m, &square, &DOWN).unwrap();
+    assert_eq!((r.unsure, r.trimmed), (0, 0));
+    assert!(m.num_faces() > 6);
 }
 
 /// Cuts `m` along a closed line right through it; whatever the faces are
@@ -2633,9 +1740,7 @@ fn a_box_seen_straight_on_is_sure() {
 fn cut_whole(m: &Mesh, pts: &[Point3], dir: Point3, what: &str) -> Mesh {
     let o = KnifeProjectOptions {
         direction: dir,
-        through: true,
-        closed: true,
-        ..Default::default()
+        ..DOWN
     };
     let most = predict_knife_faces(m, Ok(pts), &o);
     let mut n = m.clone();
@@ -2817,76 +1922,6 @@ fn outlines_that_cross_themselves() {
     cut_at_random(&all, 600);
 }
 
-/// A line may end where it leaves the mesh and at its own ends, and nowhere
-/// a snapping distance farther on.
-#[test]
-fn the_check_knows_where_a_line_may_end() {
-    for thr in [1e-6, 1e-3] {
-        assert_eq!(check::may_end(0.0, thr), [true; 2]);
-        assert_eq!(check::may_end(0.9, thr), [true; 2]);
-        assert_eq!(check::may_end(2.0, thr), [false; 2]);
-        assert_eq!(check::may_end(-2.0, thr), [false; 2]);
-    }
-}
-
-/// A line drawn to a point and straight back need not get there; one that
-/// leaves it another way, or goes there once more, has to.
-#[test]
-fn the_check_knows_where_a_line_turns_back() {
-    let (p, thr) = ([0.0; 3], 0.01);
-    let x = |x: f64, y: f64| [x, y, 0.0];
-    let back = |at: &[[f64; 3]], closed| check::turns_back(at, closed, p, thr);
-    // Closed: from one end of it, and from the middle of its way back.
-    assert!(back(&[p, x(1.0, 0.0), x(1.0, 1.0), x(0.5, 0.0)], true));
-    assert!(back(&[x(1.0, 0.0), p, p, x(2.0, 0.009)], false));
-    // Another way by twice the snapping distance.
-    assert!(!back(&[x(1.0, 0.0), p, x(1.0, 0.02)], false));
-    // Straight on, only there, and there and back and there.
-    assert!(!back(&[x(-1.0, 0.0), p, x(1.0, 0.0)], false));
-    assert!(!back(&[p, x(1.0, 0.0)], false));
-    assert!(!back(&[p, x(1.0, 0.0), p, x(1.0, 0.0)], false));
-}
-
-/// A closed line over the surface that encloses nothing is refused, and the
-/// mesh is as it was; a narrow slot, three times as wide as what a cut may be
-/// off by, is cut out.
-#[test]
-fn a_closed_line_round_nothing_is_refused() {
-    let thr = 0.001;
-    let o = KnifeOptions {
-        closed: true,
-        threshold: Some(thr),
-        ..Default::default()
-    };
-    let slot = |wide: f32| {
-        let w = 0.5 * wide * 5.72 * thr;
-        [[-0.5, -w], [0.5, -w], [0.5, w], [-0.5, w]].map(|[x, y]| [x, 0.1 + y, 0.0])
-    };
-    let there_and_back = [[-0.5, 0.1, 0.0], [0.5, 0.3, 0.0], [0.1, 0.22, 0.0]];
-    let one_place = [[0.1, 0.1, 0.0], [0.102, 0.1, 0.0], [0.1, 0.102, 0.0]];
-    for n in [1, 3, 8] {
-        for line in [&there_and_back[..], &one_place, &slot(1.0)] {
-            let mut m = grid(n);
-            let was = m.clone();
-            let r = knife_surface(&mut m, line, &o);
-            assert!(matches!(r, Err(KnifeError::NothingInside)), "{n}: {r:?}");
-            assert_eq!(m, was);
-        }
-        let mut m = grid(n);
-        let r = knife_surface(&mut m, &slot(3.0), &o).unwrap();
-        sound(&m, 4.0);
-        let area: f32 = r.inside.iter().map(|&f| m.face_area(f)).sum();
-        let want = 3.0 * 5.72 * thr;
-        assert!((area - want).abs() < 0.2 * want, "{n}: {area}, not {want}");
-    }
-    // Along the edges of the mesh, round a whole face.
-    let mut m = grid(4);
-    let a = 0.5;
-    let line = [[0.0, 0.0, 0.0], [a, 0.0, 0.0], [a, a, 0.0], [0.0, a, 0.0]];
-    let r = knife_surface(&mut m, &line, &o).unwrap();
-    assert_eq!((r.inside.len(), r.split_faces), (1, 0));
-}
-
 /// The check finds a refusal that is wrong, by the line drawn alone.
 #[test]
 fn the_check_finds_wrong_refusals() {
@@ -2899,18 +1934,14 @@ fn the_check_finds_wrong_refusals() {
     near(check::enclosed(&s(&[square, square].concat())), 0.0);
     let bow = [[0.0, 0.0], [2.0, 2.0], [2.0, 0.0], [0.0, 2.0]];
     near(check::enclosed(&s(&bow)), 2.0);
-    let asked = |e: KnifeError, kind: u8, wide: f32| {
-        let w = 0.5 * wide * 5.72 * 0.001;
+    let asked = |wide: f32| {
+        let w = 0.5 * wide * 6.72 * 0.001;
         let line = [[-0.5, -w], [0.5, -w], [0.5, w], [-0.5, w]].map(|[x, y]| [x, 0.1 + y, 0.0]);
-        check::asked_why(&grid(3), &e, kind, &line, 0.001)
+        check::asked_why(&KnifeError::TooSmall, &line, 0.001)
     };
-    for wide in [0.5, 1.5] {
-        assert_eq!(asked(KnifeError::NothingInside, 0, wide), Ok(()));
-    }
-    // (Its length is twice the slot's: from four margins wide on it is sure.)
+    // (Its length is twice the slot's.)
     for wide in [5.0, 50.0, 300.0] {
-        assert!(asked(KnifeError::NothingInside, 0, wide).is_err(), "{wide}");
-        assert!(asked(KnifeError::TooSmall, 1, wide).is_err(), "{wide}");
+        assert!(asked(wide).is_err(), "{wide}");
     }
-    assert_eq!(asked(KnifeError::TooSmall, 1, 0.5), Ok(()));
+    assert_eq!(asked(0.5), Ok(()));
 }

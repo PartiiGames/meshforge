@@ -1,32 +1,23 @@
-//! Knife: cut faces along a line over the surface, or along an outline seen
-//! from a direction (Blender's Knife tool and Knife Project, written from
-//! its manual).
+//! Knife: cut faces right through along a closed line or an outline, seen
+//! from a direction (a part of Blender's Knife tool and Knife Project,
+//! written from its manual).
 //!
-//! * [`knife_surface`]: the line runs over the surface from point to point.
-//!   Between two points it follows the plane through both that stands on
-//!   the surface there, face by face.
-//! * [`knife_project`]: a polyline is projected along a direction, as if
-//!   drawn in that view.
+//! * [`knife_project`]: a closed polyline is projected along a direction, as
+//!   if drawn in that view.
 //! * [`knife_project_mesh`]: the outline of another mesh is projected. An
 //!   open mesh gives its border, a closed one its silhouette; parts of the
 //!   outline inside the outline of another part are left out.
 //!
-//! The projected cuts reach the front (turned towards the viewer and not
-//! hidden) or, with `through`, every layer of the mesh. Whether a piece of
-//! an open line is hidden is judged by its middle, of a closed one by whether
-//! at least half its length is in sight: it is cut whole or not at all, and a
-//! cut does not stop where something in front begins. A face is inside the
-//! line if it is in it and at least half in sight, as large as it looks.
+//! The cut reaches every layer of the mesh. A face is inside if the line goes
+//! round it an odd number of times. Open lines, cuts of only what is in
+//! sight and lines over the surface are refused ([`KnifeError::NotYet`]).
 //!
 //! **What a cut does.** The line may cross edges, pass through vertices, run
 //! along edges, turn inside faces, cross itself and close inside one face.
 //! Crossed edges are split. In each face the pieces of the line, with new
-//! vertices at its corners and crossings, split the face. A piece that ends
-//! inside a face cannot stay (a face has no loose edges): it is trimmed
-//! back to its last crossing, or with [`KnifeEnds::Extend`] carried straight
-//! on to the face's outline, or with [`KnifeEnds::Join`] joined to the outline
-//! by a helper edge. A loop closed inside one face becomes a face of
-//! its own, joined to the outline by two edges, since a face has no holes.
+//! vertices at its corners and crossings, split the face. A loop closed
+//! inside one face becomes a face of its own, joined to the outline by two
+//! edges, since a face has no holes.
 //!
 //! New vertices take vertex layers, skin weights and corner layers (UVs,
 //! colours) from where they lie: along the split edge, or inside the face
@@ -35,8 +26,8 @@
 //!
 //! **How.** A face is cut as its triangles. In each the line is straight
 //! pieces between whole points (`fan`), whose crossings are worked out
-//! exactly (`cross`); the cells they leave are joined again wherever the line
-//! does not run (`cells`). So no piece of the line is ever left out, and the
+//! exactly (`cross`); the cells they leave are joined again wherever they are
+//! on the same side of the line (`cells`). So the line has no gaps, and the
 //! number of faces is known before the mesh is touched. The diagonals of the
 //! triangles do not stay: where a face is bent, its parts may be split into
 //! triangles another way than it was, which moves the surface a little
@@ -48,10 +39,6 @@ mod fan;
 mod index;
 mod poly;
 mod project;
-mod surface;
-
-use cells::Stop;
-use fan::pos64;
 
 use crate::handles::{EdgeId, FaceId, VertId};
 use crate::math::{Point3, Scalar, Vec3};
@@ -73,36 +60,8 @@ pub const MAX_KNIFE_CROSSINGS: usize = 1 << 18;
 /// joining its parts): a few seconds on one core, far beyond any drawn line.
 const MAX_STEPS: u64 = 1 << 30;
 
-/// How far a cut over the surface may be from the line drawn, in snapping
-/// distances (why, step by step: `Drawn::new` in the check).
-const MARGIN: f64 = 5.72;
-
-/// What happens to a line that ends inside a face.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum KnifeEnds {
-    /// Cut back to where the line last met an edge or itself.
-    #[default]
-    Trim,
-    /// Carried straight on to the face's outline.
-    Extend,
-    /// Kept, and joined to the face's outline by a helper edge.
-    Join,
-}
-
-/// Options of [`knife_surface`].
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct KnifeOptions {
-    /// Join the last point back to the first.
-    pub closed: bool,
-    /// Ends inside a face.
-    pub ends: KnifeEnds,
-    /// Vertices and edges closer to the line than this are on it. `None`:
-    /// 5 millionths of the mesh's size. Never less than four steps of the
-    /// coordinates, which are coarser far from the origin.
-    pub threshold: Option<Scalar>,
-}
-
-/// Options of [`knife_project`] and [`knife_project_mesh`].
+/// Options of [`knife_project`] and [`knife_project_mesh`]. Both are refused
+/// so far unless `through` and `closed` are true.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct KnifeProjectOptions {
     /// The viewing direction (non-zero).
@@ -111,9 +70,9 @@ pub struct KnifeProjectOptions {
     pub through: bool,
     /// Join the last point back to the first ([`knife_project`]).
     pub closed: bool,
-    /// Ends inside a face.
-    pub ends: KnifeEnds,
-    /// As in [`KnifeOptions::threshold`].
+    /// Vertices and edges closer to the line than this are on it. `None`:
+    /// 5 millionths of the mesh's size. Never less than four steps of the
+    /// coordinates, which are coarser far from the origin.
     pub threshold: Option<Scalar>,
 }
 
@@ -123,7 +82,6 @@ impl Default for KnifeProjectOptions {
             direction: [0.0, 0.0, -1.0],
             through: false,
             closed: false,
-            ends: KnifeEnds::Trim,
             threshold: None,
         }
     }
@@ -147,23 +105,14 @@ pub struct KnifeResult {
     pub stubs: usize,
     /// Loose parts the line takes an even number of times, there and back,
     /// each longer than the snapping distance. They hang on the rest by one
-    /// end, so they part nothing, and are left out whatever `ends` says; they
-    /// are not in `trimmed`. (A closed line right through the mesh leaves
-    /// none, and no shorter ones either.)
+    /// end, so they part nothing, and are left out; they are not in `trimmed`.
     pub doubled: usize,
     /// Parts narrower than the snapping distance: slivers where the line
     /// crosses itself at a narrow angle or passes close to a corner or edge.
     pub narrow: usize,
-    /// Places where the knife could not tell where the line goes on, and may
-    /// have left a piece of it out or let it end somewhere else: of an open
-    /// line where only faces seen edge-on join its pieces, and in more ways
-    /// than one; of a closed one a part of a face that is on both sides.
+    /// Places where the knife could not tell which side of the line a part of
+    /// a face is on.
     pub unsure: usize,
-    /// Steps of a line over the surface between two places that face opposite
-    /// ways, as the top and the bottom of a box: nothing drawn says on which
-    /// side to go round, and the shorter of two ways was taken. A point in
-    /// between says it.
-    pub either: usize,
     /// How far at most the surface of a cut face moved: a face whose corners
     /// are not in a plane is drawn as triangles, and its parts as others.
     /// Looked up only where it can be over a hundredth of the mesh's size,
@@ -174,7 +123,7 @@ pub struct KnifeResult {
 /// Why a knife refused (the mesh is unchanged).
 #[derive(Clone, Debug, PartialEq)]
 pub enum KnifeError {
-    /// Fewer than 2 points (3 if closed) or more than [`MAX_KNIFE_POINTS`].
+    /// Fewer than 3 points or more than [`MAX_KNIFE_POINTS`].
     PointCount(usize),
     /// A number is not finite, or the threshold is negative.
     NotFinite,
@@ -182,17 +131,12 @@ pub enum KnifeError {
     ZeroDirection,
     /// The mesh has no faces.
     NoFaces,
-    /// Over the surface, the way from this point to the next runs into an
-    /// open border or a fold.
-    OffSurface(usize),
+    /// A kind of cut that is not there yet: the option to set.
+    NotYet(&'static str),
     /// The cutter has no outline seen from this direction.
     NoOutline,
     /// The cutter's outline is narrower than the snapping distance.
     TooSmall,
-    /// Over the surface, the closed line has less on one side of it than its
-    /// length times 5.72 snapping distances: it runs there and back, is all at
-    /// one place, or follows the mesh's border.
-    NothingInside,
     /// The line crosses faces or itself too often (see
     /// [`MAX_KNIFE_PIECES`] and [`MAX_KNIFE_CROSSINGS`]), or a stage of the
     /// cut takes over 2^30 steps (counted, not timed: the same on every
@@ -205,22 +149,18 @@ impl fmt::Display for KnifeError {
         match self {
             KnifeError::PointCount(n) => write!(
                 f,
-                "a knife line needs 2 to {MAX_KNIFE_POINTS} points (3 if closed), got {n}"
+                "a knife line needs 3 to {MAX_KNIFE_POINTS} points, got {n}"
             ),
             KnifeError::NotFinite => write!(f, "numbers must be finite and threshold >= 0"),
             KnifeError::ZeroDirection => write!(f, "the direction must be non-zero"),
             KnifeError::NoFaces => write!(f, "the mesh has no faces"),
-            KnifeError::OffSurface(i) => write!(
+            KnifeError::NotYet(x) => write!(
                 f,
-                "the way over the surface from point {i} to the next runs into an open border or a fold"
+                "only a closed line or outline right through the mesh can be cut so far: set {x}"
             ),
             KnifeError::TooSmall => write!(
                 f,
                 "the cutter's outline is narrower than the snapping distance"
-            ),
-            KnifeError::NothingInside => write!(
-                f,
-                "the closed line has next to nothing on one side (it runs there and back, is all at one place or follows the border)"
             ),
             KnifeError::NoOutline => {
                 write!(f, "the cutter has no outline seen from this direction")
@@ -326,9 +266,11 @@ pub(crate) fn knife_is_coarse(mesh: &Mesh, given: Option<Scalar>) -> Option<(boo
     (thr > 1e-3 * size).then(|| (thr <= 8.0 * rounding(&b), thr))
 }
 
-fn check_points(points: &[Point3], closed: bool) -> Result<(), KnifeError> {
-    let need = if closed { 3 } else { 2 };
-    if points.len() < need || points.len() > MAX_KNIFE_POINTS {
+fn check_points(points: &[Point3], opts: &KnifeProjectOptions) -> Result<(), KnifeError> {
+    if !opts.closed {
+        return Err(KnifeError::NotYet("closed"));
+    }
+    if points.len() < 3 || points.len() > MAX_KNIFE_POINTS {
         return Err(KnifeError::PointCount(points.len()));
     }
     if !points.iter().flatten().all(|x| x.is_finite()) {
@@ -337,67 +279,16 @@ fn check_points(points: &[Point3], closed: bool) -> Result<(), KnifeError> {
     Ok(())
 }
 
-/// Cuts along the line through `points` over the surface (each is moved to
-/// the nearest surface point first).
-pub fn knife_surface(
-    mesh: &mut Mesh,
-    points: &[Point3],
-    opts: &KnifeOptions,
-) -> Result<KnifeResult, KnifeError> {
-    check_points(points, opts.closed)?;
-    let thr = threshold(mesh, opts.threshold)?;
-    if mesh.num_faces() == 0 {
-        return Err(KnifeError::NoFaces);
-    }
-    let (cuts, either, long) = surface::cuts(mesh, points, opts.closed, thr)?;
-    let work = &mut Work::new();
-    let plan = cells::Plan::new(mesh, cuts, thr, opts.ends, over(opts.closed), work)?;
-    // A closed line that encloses less than what a cut may be off by times the
-    // length of its way cuts nothing out: there and back, or all at one place.
-    // (So a slot three times as wide as that is cut from twice its width on.)
-    let least = MARGIN * thr * long;
-    // The area of the smaller side of the line.
-    let sides = |m: &Mesh, odd: &[EdgeId], res: &mut KnifeResult| -> f64 {
-        res.inside = surface::smaller_side(m, odd);
-        let area = res.inside.iter().map(|&f| m.face_area(f) as f64).sum();
-        #[cfg(test)]
-        check::AREA.set([area, least]);
-        area
-    };
-    let area = plan.encloses();
-    let mut res = if !opts.closed || area >= least && area > 0.0 {
-        let (mut res, odd, _) = plan.cut(mesh);
-        if opts.closed {
-            sides(mesh, &odd, &mut res);
-        }
-        res
-    } else {
-        // Seldom: also a line along edges, round whole faces. Tried on a copy,
-        // where both sides are known.
-        let mut copy = mesh.clone();
-        let (mut res, odd, _) = plan.cut(&mut copy);
-        let area = sides(&copy, &odd, &mut res);
-        // (No smaller side: round a handle, with the same place on both.)
-        if odd.is_empty() || !res.inside.is_empty() && area < least {
-            return Err(KnifeError::NothingInside);
-        }
-        *mesh = copy;
-        res
-    };
-    res.either = either;
-    Ok(res)
-}
-
-/// Cuts along the polyline `points` projected along `opts.direction`.
+/// Cuts along the closed polyline `points` projected along `opts.direction`.
 pub fn knife_project(
     mesh: &mut Mesh,
     points: &[Point3],
     opts: &KnifeProjectOptions,
 ) -> Result<KnifeResult, KnifeError> {
-    check_points(points, opts.closed)?;
+    check_points(points, opts)?;
     let (view, thr) = view_of(mesh, opts)?;
-    let line = project::Outline::from_points(&view, points, opts.closed, thr)?;
-    cut_outline(mesh, &view, &line, opts, thr)
+    let line = project::Outline::from_points(&view, points, thr)?;
+    cut_outline(mesh, &view, &line, thr)
 }
 
 /// Cuts along the outline of `cutter` (in the same space as `mesh`)
@@ -409,18 +300,13 @@ pub fn knife_project_mesh(
 ) -> Result<KnifeResult, KnifeError> {
     let (view, thr) = view_of(mesh, opts)?;
     let line = project::Outline::from_mesh(&view, cutter, thr)?;
-    cut_outline(mesh, &view, &line, opts, thr)
-}
-
-/// Where a line over the surface may stop.
-fn over(closed: bool) -> &'static Stop<'static> {
-    match closed {
-        true => &Stop::Shut,
-        false => &Stop::Open,
-    }
+    cut_outline(mesh, &view, &line, thr)
 }
 
 fn view_of(mesh: &Mesh, opts: &KnifeProjectOptions) -> Result<(project::View, f64), KnifeError> {
+    if !opts.through {
+        return Err(KnifeError::NotYet("through"));
+    }
     if !opts.direction.iter().all(|x| x.is_finite()) {
         return Err(KnifeError::NotFinite);
     }
@@ -439,7 +325,6 @@ fn sides_of<'a>(
     mesh: &Mesh,
     view: &'a project::View,
     line: &'a project::Outline,
-    hidden: Option<&'a project::Hidden>,
     cuts: &[cells::Cut],
     thr: f64,
 ) -> Result<(project::Sides<'a>, Vec<bool>, Vec<EdgeId>), KnifeError> {
@@ -448,7 +333,7 @@ fn sides_of<'a>(
     if faces.saturating_mul(line.row_len()) > 4 * MAX_STEPS {
         return Err(KnifeError::TooComplex);
     }
-    let faces = project::inside_faces(mesh, view, line, hidden.is_some(), thr);
+    let faces = project::inside_faces(mesh, view, line, thr);
     let mut whole = vec![true; mesh.f_he.len()];
     for c in cuts {
         whole[c.fan.f as usize] = false;
@@ -459,9 +344,7 @@ fn sides_of<'a>(
                 let f = mesh.he[2 * e.index() + k].face;
                 (f != NONE && whole[f as usize]).then(|| faces[f as usize])?
             };
-            let [a, b] = [0, 1].map(|k| pos64(mesh, mesh.he[2 * e.index() + k].from));
             own(0).zip(own(1)).is_some_and(|(a, b)| a != b)
-                && hidden.is_none_or(|h| h.half_of_line(&[a, b]))
         })
         .collect();
     let mut goes_on = vec![false; mesh.v_he.len()];
@@ -475,8 +358,7 @@ fn sides_of<'a>(
         line,
         thr,
         faces,
-        hidden,
-        whole: between.is_empty() && hidden.is_none(),
+        whole: between.is_empty(),
         goes_on,
     };
     Ok((sides, whole, between))
@@ -486,27 +368,16 @@ fn cut_outline(
     mesh: &mut Mesh,
     view: &project::View,
     line: &project::Outline,
-    opts: &KnifeProjectOptions,
     thr: f64,
 ) -> Result<KnifeResult, KnifeError> {
-    let hidden = (!opts.through).then(|| project::Hidden::new(mesh, view));
-    let cuts = project::cuts(mesh, view, line, hidden.as_ref(), thr)?;
-    if !line.closed {
-        let work = &mut Work::new();
-        return Ok(cells::apply(mesh, cuts, thr, opts.ends, &Stop::Border, work)?.0);
-    }
-    let hidden = hidden.as_ref();
-    let (sides, whole, between) = sides_of(mesh, view, line, hidden, &cuts, thr)?;
-    let stop = Stop::Sides(&sides);
-    let (mut res, _, bent) = cells::apply(mesh, cuts, thr, opts.ends, &stop, &mut Work::new())?;
+    let cuts = project::cuts(mesh, view, line, thr)?;
+    let (sides, whole, between) = sides_of(mesh, view, line, &cuts, thr)?;
+    let mut res = cells::apply(mesh, cuts, thr, &sides, &mut Work::new())?;
     res.cut_edges.extend(between);
     res.cut_edges.sort_unstable();
     let faces = (0..).zip(&sides.faces).zip(&whole);
     let faces = faces.filter(|((_, own), whole)| **whole && **own == Some(true));
     res.inside.extend(faces.map(|((f, _), _)| FaceId(f)));
-    if let Some(h) = hidden {
-        res.inside = project::in_sight(mesh, view, h, &res.inside, &bent);
-    }
     res.inside.sort_unstable();
     Ok(res)
 }
@@ -521,36 +392,14 @@ pub fn predict_knife_faces(
     let (view, thr) = view_of(mesh, opts).ok()?;
     let line = match points {
         Ok(p) => {
-            check_points(p, opts.closed).ok()?;
-            project::Outline::from_points(&view, p, opts.closed, thr).ok()?
+            check_points(p, opts).ok()?;
+            project::Outline::from_points(&view, p, thr).ok()?
         }
         Err(cutter) => project::Outline::from_mesh(&view, cutter, thr).ok()?,
     };
-    let hidden = (!opts.through).then(|| project::Hidden::new(mesh, &view));
-    let pieces = project::cuts(mesh, &view, &line, hidden.as_ref(), thr).ok()?;
-    if !line.closed {
-        return cells::count_faces(mesh, pieces, thr, opts.ends, &Stop::Border).ok();
-    }
-    let sides = sides_of(mesh, &view, &line, hidden.as_ref(), &pieces, thr);
-    let (sides, ..) = sides.ok()?;
-    let stop = Stop::Sides(&sides);
-    cells::count_faces(mesh, pieces, thr, opts.ends, &stop).ok()
-}
-
-/// How many faces [`knife_surface`] leaves. `None` if the cut is
-/// refused.
-pub fn predict_knife_surface_faces(
-    mesh: &Mesh,
-    points: &[Point3],
-    opts: &KnifeOptions,
-) -> Option<u64> {
-    check_points(points, opts.closed).ok()?;
-    let thr = threshold(mesh, opts.threshold).ok()?;
-    if mesh.num_faces() == 0 {
-        return None;
-    }
-    let (cuts, ..) = surface::cuts(mesh, points, opts.closed, thr).ok()?;
-    cells::count_faces(mesh, cuts, thr, opts.ends, over(opts.closed)).ok()
+    let pieces = project::cuts(mesh, &view, &line, thr).ok()?;
+    let (sides, ..) = sides_of(mesh, &view, &line, &pieces, thr).ok()?;
+    cells::count_faces(mesh, pieces, thr, &sides).ok()
 }
 
 // (By this name for the check, which the fuzz target includes.)

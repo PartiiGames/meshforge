@@ -9,7 +9,7 @@
 //! | [`bevel_edges`], [`bevel_vertices`] | rebuilds; original faces and untouched vertices keep their ids |
 //! | [`bisect`] | in place; existing handles stay valid (cleared faces become tombstones) |
 //! | [`bridge_loops`], [`bridge_chains`], [`bridge_faces`] | in place; the band's faces (and cut rings) are appended; `bridge_faces` tombstones the two regions |
-//! | [`knife_surface`], [`knife_project`], [`knife_project_mesh`] | in place; existing handles stay valid |
+//! | [`knife_project`], [`knife_project_mesh`] | in place; existing handles stay valid |
 //! | [`extrude_faces`] | in place; existing handles stay valid |
 //! | [`subdivide_catmull_clark`] | replaces the mesh (result maps faces/vertices back) |
 //! | [`mirror`] | in place; mirrored elements are appended |
@@ -209,8 +209,7 @@ pub use join::{join_meshes, JoinError};
     feature = "decimate"
 ))]
 pub use knife::{
-    knife_project, knife_project_mesh, knife_surface, predict_knife_faces,
-    predict_knife_surface_faces, KnifeEnds, KnifeError, KnifeOptions, KnifeProjectOptions,
+    knife_project, knife_project_mesh, predict_knife_faces, KnifeError, KnifeProjectOptions,
     KnifeResult, MAX_KNIFE_CROSSINGS, MAX_KNIFE_PIECES, MAX_KNIFE_POINTS,
 };
 #[cfg(feature = "command")]
