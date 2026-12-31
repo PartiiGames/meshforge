@@ -4993,9 +4993,10 @@ at all: a cut does not stop where something in front begins. Of an open line
 a piece is each straight stretch, and its middle must be in sight. Of a
 closed line, or a cutter's outline, a piece runs from the face's outline (or
 where the line crosses itself) to the next such place, bends included, and
-is cut if at least half its length is in sight, each straight stretch of it
-judged by its middle. The faces inside are selected if one point in each is
-in sight. Subdivide first where that is too coarse.
+is cut if at least half its length is in sight. The faces inside are selected
+if at least half of each, as large as it looks, is in sight. Both are measured
+at some places: between 40% and 60% in sight it can go either way. Subdivide
+first where that is too coarse.
 An end inside a face is trimmed back to the last crossing; with
 <code>"ends":"extend"</code> it is carried straight on to the face's outline, and
 with <code>"join"</code> it stays where it is, joined to the outline by a helper edge.

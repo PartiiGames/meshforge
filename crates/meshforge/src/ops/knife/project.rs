@@ -81,10 +81,126 @@ impl Hidden {
             near,
         }
     }
-    pub(super) fn hides(&self, p: [f64; 3]) -> bool {
+    pub(super) fn hides(&self, p: V) -> bool {
+        self.beyond(p, 0.0)
+    }
+    /// The same, but for what is no more than `slack` before `p`.
+    fn beyond(&self, p: V, slack: f64) -> bool {
         let p = std::array::from_fn(|k| (p[k] - self.mid[k]) as f32);
-        self.bvh
-            .intersect_any(p, self.back, self.near, f32::INFINITY)
+        let from = self.near + slack as f32;
+        self.bvh.intersect_any(p, self.back, from, f32::INFINITY)
+    }
+
+    /// Whether at least half of the polyline `line` is in sight, by places
+    /// evenly along it. (Which end it starts from makes no difference.)
+    pub(super) fn half_of_line(&self, line: &[V]) -> bool {
+        const PLACES: usize = 64;
+        let long = |x: &[V]| vlen(vsub(x[0], x[1]));
+        let all: f64 = line.windows(2).map(long).sum();
+        let mut at = [[0.0; 3]; PLACES];
+        let mut rest = line.windows(2);
+        let (mut now, mut from) = (rest.next().expect("an edge"), 0.0);
+        for (k, at) in at.iter_mut().enumerate() {
+            let t = (k as f64 + 0.5) / PLACES as f64 * all;
+            while t > from + long(now) {
+                let Some(next) = rest.next() else { break };
+                from += long(now);
+                now = next;
+            }
+            let part = (t - from) / long(now).max(1e-300);
+            *at = vlerp(now[0], now[1], part.min(1.0));
+        }
+        let few = [3, 11, 19, 27, 36, 44, 52, 60];
+        self.half(&few, PLACES, |k| (at[k], 1.0), 0.0)
+    }
+
+    /// Whether at least half of the polygon `p` is in sight, as large as it
+    /// looks: asked at eight places in each of sixteen rows, which hang on
+    /// its outline in the view alone, not on its triangles or where it
+    /// starts.
+    ///
+    /// Its own surface is within `bent` of it, or of what its corners make it.
+    fn half_of_face(&self, view: &View, p: &[V], bent: f64) -> bool {
+        const ROWS: usize = 16;
+        const PLACES: usize = 8;
+        // (Turned by 0.37: rows along the edges of what is in front, often
+        // along an axis, would be on one side of them or not by rounding.)
+        const TURN: [f64; 2] = [0.932_327_345_606_034, 0.361_615_431_964_962];
+        let at: Vec<(P2, V)> = (p.iter())
+            .map(|&p| {
+                let [x, y] = view.p64(p);
+                let [c, s] = TURN;
+                ([x * c - y * s, x * s + y * c], p)
+            })
+            .collect();
+        let n = unit((1..p.len() - 1).fold([0.0; 3], |n: V, i| {
+            let x = vcross(vsub(p[i], p[0]), vsub(p[i + 1], p[0]));
+            std::array::from_fn(|k| n[k] + x[k])
+        }));
+        let up = |p: &V| vdot(vsub(*p, at[0].1), n);
+        let (lo, hi) = (p.iter().map(up)).fold((0.0f64, 0.0f64), |a, x| (a.0.min(x), a.1.max(x)));
+        let slope = vdot(n, view.w.map(|x| x as f64)).abs();
+        let slack = bent.max(hi - lo) / slope.max(1e-6);
+        let (lo, hi) = (at.iter()).fold((f64::INFINITY, f64::NEG_INFINITY), |a, x| {
+            (a.0.min(x.0[1]), a.1.max(x.0[1]))
+        });
+        let mut rows: Vec<(Vec<[(f64, V); 2]>, f64)> = Vec::with_capacity(ROWS);
+        for j in 0..ROWS {
+            let y = lo + (j as f64 + 0.5) / ROWS as f64 * (hi - lo);
+            let mut met: Vec<(f64, V)> = Vec::new();
+            for (i, &a) in at.iter().enumerate() {
+                let b = at[(i + 1) % at.len()];
+                if (a.0[1] > y) != (b.0[1] > y) {
+                    let (a, b) = if a.0[1] > y { (b, a) } else { (a, b) };
+                    let t = (y - a.0[1]) / (b.0[1] - a.0[1]);
+                    met.push((a.0[0] + t * (b.0[0] - a.0[0]), vlerp(a.1, b.1, t)));
+                }
+            }
+            met.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let two: Vec<_> = met.chunks_exact(2).map(|x| [x[0], x[1]]).collect();
+            let long = two.iter().map(|[a, b]| b.0 - a.0).sum();
+            rows.push((two, long));
+        }
+        let place = |k: usize| {
+            let (two, long) = &rows[k / PLACES];
+            let mut t = ((k % PLACES) as f64 + 0.5) / PLACES as f64 * long;
+            let mut p = at[0].1;
+            for [a, b] in two {
+                let own = b.0 - a.0;
+                p = vlerp(a.1, b.1, (t / own.max(1e-300)).min(1.0));
+                if t <= own {
+                    break;
+                }
+                t -= own;
+            }
+            (p, *long)
+        };
+        let few = [9, 13, 42, 46, 73, 77, 106, 110];
+        self.half(&few, ROWS * PLACES, place, slack)
+    }
+
+    /// Whether at least half of `n` places, each with its weight, is in sight:
+    /// only `few` are asked if those all agree. (Half of it hidden to within a
+    /// hundredth is half.)
+    fn half(&self, few: &[usize], n: usize, at: impl Fn(usize) -> (V, f64), slack: f64) -> bool {
+        let hides = |k: usize| self.beyond(at(k).0, slack);
+        let first = hides(few[0]);
+        if few[1..].iter().all(|&k| hides(k) == first) {
+            return !first;
+        }
+        let all: f64 = (0..n).map(|k| at(k).1).sum();
+        let (mut seen, mut not) = (0.0, 0.0);
+        for k in 0..n {
+            let sum = if hides(k) { &mut not } else { &mut seen };
+            *sum += at(k).1;
+            if not > 0.505 * all {
+                return false;
+            }
+            if seen >= 0.495 * all {
+                return true;
+            }
+        }
+        true
     }
 }
 
@@ -999,18 +1115,22 @@ pub(super) fn inside_faces(
     })
 }
 
-/// Those of `faces` the viewer sees.
+/// Those of `faces` the viewer sees, at least half of each. `bent`: between
+/// what heights the first ones' faces were before they were cut.
 pub(super) fn in_sight(
     mesh: &Mesh,
     view: &View,
-    line: &Outline,
     hidden: &Hidden,
     faces: &[FaceId],
-    thr: f64,
+    bent: &[f64],
 ) -> Vec<FaceId> {
-    let see = by_rule(faces.len(), |k| {
-        view.front(mesh.face_newell(faces[k]))
-            && !hidden.hides(spot(mesh, view, line, faces[k], thr))
+    let see = collect(faces.len(), |k| {
+        view.front(mesh.face_newell(faces[k])) && {
+            let p: Vec<V> = (mesh.face_vertices(faces[k]))
+                .map(|v| pos64(mesh, v.0))
+                .collect();
+            hidden.half_of_face(view, &p, bent.get(k).copied().unwrap_or(0.0))
+        }
     });
     let seen = faces.iter().zip(see).filter(|x| x.1);
     seen.map(|x| *x.0).collect()

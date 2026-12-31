@@ -22,6 +22,7 @@ use crate::handles::{EdgeId, FaceId, HalfEdgeId, VertId};
 use crate::hash::FxHashMap;
 use crate::math::{Point3, Scalar};
 use crate::mesh::{Mesh, NONE};
+use std::collections::VecDeque;
 
 /// A face and the bits of the line in it.
 pub(super) struct Cut {
@@ -55,8 +56,8 @@ pub(super) enum Stop<'a> {
 
 /// Splits `mesh` along `cuts` (`inside` of the result has the parts of the
 /// faces cut, and only with [`Stop::Sides`]), and names the edges the line
-/// runs along an odd number of times. A refused cut leaves the mesh as it
-/// was.
+/// runs along an odd number of times, and between what heights over their
+/// plane the faces of `inside` were. A refused cut leaves the mesh as it was.
 pub(super) fn apply(
     mesh: &mut Mesh,
     cuts: Vec<Cut>,
@@ -64,7 +65,7 @@ pub(super) fn apply(
     ends: KnifeEnds,
     stop: &Stop,
     work: &mut Work,
-) -> Result<(KnifeResult, Vec<EdgeId>), KnifeError> {
+) -> Result<(KnifeResult, Vec<EdgeId>, Vec<f64>), KnifeError> {
     Ok(Plan::new(mesh, cuts, thr, ends, stop, work)?.cut(mesh))
 }
 
@@ -332,7 +333,7 @@ impl Plan {
         self.faces.iter().map(|x| x.1.encloses()).sum()
     }
 
-    pub(super) fn cut(self, mesh: &mut Mesh) -> (KnifeResult, Vec<EdgeId>) {
+    pub(super) fn cut(self, mesh: &mut Mesh) -> (KnifeResult, Vec<EdgeId>, Vec<f64>) {
         let mut res = KnifeResult {
             unsure: self.unsure,
             doubled: self.doubled,
@@ -357,8 +358,10 @@ impl Plan {
                 res.new_vertices.push(VertId(m));
             }
         }
+        let mut bent = Vec::new();
         for (fan, parts) in &self.faces {
             parts.cut(mesh, fan, 0.01 * size, &mut res, &mut odd);
+            bent.resize(res.inside.len(), parts.net.bent);
         }
         res.cut_edges.sort_unstable();
         res.cut_edges.dedup();
@@ -366,7 +369,7 @@ impl Plan {
         odd.sort_unstable();
         let odd = odd.chunk_by(|a, b| a == b);
         let odd = odd.filter(|x| x.len() % 2 == 1).map(|x| x[0]).collect();
-        (res, odd)
+        (res, odd, bent)
     }
 }
 
@@ -646,7 +649,7 @@ fn leave_out(splits: &mut Vec<Split>, faces: &mut [(Fan, Parts)], old: u32) {
 
 /// Keeps the pieces of a closed line in a face that are in sight: each whole,
 /// from the face's outline or a crossing to the next, if at least half of it
-/// is, by the middles of its edges.
+/// is.
 fn keep_seen(net: &Net, line: &mut Vec<Edge<Run>>, hidden: &Hidden) {
     let n = net.ring.len();
     let mut rim: Vec<[u32; 2]> = (0..n)
@@ -676,7 +679,9 @@ fn keep_seen(net: &Net, line: &mut Vec<Edge<Run>>, hidden: &Hidden) {
         }
         done[k] = true;
         let mut way = vec![k];
-        for mut x in line[k].0.into_iter().filter(|_| !edge[k]) {
+        // Its nodes, from end to end.
+        let mut at = VecDeque::from(line[k].0);
+        for (back, mut x) in (0..).zip(line[k].0).filter(|_| !edge[k]) {
             while !net.is_outline(x) {
                 let &[(_, a), (_, b)] = on(x) else { break };
                 let next = if done[a as usize] { b } else { a } as usize;
@@ -687,19 +692,24 @@ fn keep_seen(net: &Net, line: &mut Vec<Edge<Run>>, hidden: &Hidden) {
                 way.push(next);
                 let [a, b] = line[next].0;
                 x = if a == x { b } else { a };
+                match back {
+                    0 => at.push_front(x),
+                    _ => at.push_back(x),
+                }
             }
         }
-        let (mut all, mut seen) = (0.0, 0.0);
-        for &k in &way {
-            let [a, b] = line[k].0.map(|x| net.nodes[x as usize].p);
-            let long = vlen(vsub(a, b));
-            all += long;
-            if !hidden.hides(vlerp(a, b, 0.5)) {
-                seen += long;
-            }
+        let mut at: Vec<V> = (at.iter()).map(|&x| net.nodes[x as usize].p).collect();
+        let n = at.len() - 1;
+        if n > 1 && at[0] == at[n] {
+            // (Round and round it starts at the least of them, by place.)
+            at.pop();
+            let first = (0..n).fold(0, |m, i| if at[i] < at[m] { i } else { m });
+            at.rotate_left(first);
+            at.push(at[0]);
         }
+        let see = hidden.half_of_line(&at);
         for k in way {
-            keep[k] = 2.0 * seen >= all;
+            keep[k] = see;
         }
     }
     let mut keep = keep.into_iter();

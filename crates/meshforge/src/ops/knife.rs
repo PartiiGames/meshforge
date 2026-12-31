@@ -13,9 +13,10 @@
 //!
 //! The projected cuts reach the front (turned towards the viewer and not
 //! hidden) or, with `through`, every layer of the mesh. Whether a piece of
-//! the line is hidden is judged by its middle (of a closed line by whether at
-//! least half its length is in sight): it is cut whole or not at
-//! all, and a cut does not stop where something in front begins.
+//! an open line is hidden is judged by its middle, of a closed one by whether
+//! at least half its length is in sight: it is cut whole or not at all, and a
+//! cut does not stop where something in front begins. A face is inside the
+//! line if it is in it and at least half in sight, as large as it looks.
 //!
 //! **What a cut does.** The line may cross edges, pass through vertices, run
 //! along edges, turn inside faces, cross itself and close inside one face.
@@ -50,7 +51,7 @@ mod project;
 mod surface;
 
 use cells::Stop;
-use fan::{pos64, vlen, vlerp, vsub};
+use fan::pos64;
 
 use crate::handles::{EdgeId, FaceId, VertId};
 use crate::math::{Point3, Scalar, Vec3};
@@ -365,7 +366,7 @@ pub fn knife_surface(
     };
     let area = plan.encloses();
     let mut res = if !opts.closed || area >= least && area > 0.0 {
-        let (mut res, odd) = plan.cut(mesh);
+        let (mut res, odd, _) = plan.cut(mesh);
         if opts.closed {
             sides(mesh, &odd, &mut res);
         }
@@ -374,7 +375,7 @@ pub fn knife_surface(
         // Seldom: also a line along edges, round whole faces. Tried on a copy,
         // where both sides are known.
         let mut copy = mesh.clone();
-        let (mut res, odd) = plan.cut(&mut copy);
+        let (mut res, odd, _) = plan.cut(&mut copy);
         let area = sides(&copy, &odd, &mut res);
         // (No smaller side: round a handle, with the same place on both.)
         if odd.is_empty() || !res.inside.is_empty() && area < least {
@@ -460,7 +461,7 @@ fn sides_of<'a>(
             };
             let [a, b] = [0, 1].map(|k| pos64(mesh, mesh.he[2 * e.index() + k].from));
             own(0).zip(own(1)).is_some_and(|(a, b)| a != b)
-                && hidden.is_none_or(|h| !h.hides(vlerp(a, b, 0.5)))
+                && hidden.is_none_or(|h| h.half_of_line(&[a, b]))
         })
         .collect();
     let mut goes_on = vec![false; mesh.v_he.len()];
@@ -497,14 +498,14 @@ fn cut_outline(
     let hidden = hidden.as_ref();
     let (sides, whole, between) = sides_of(mesh, view, line, hidden, &cuts, thr)?;
     let stop = Stop::Sides(&sides);
-    let mut res = cells::apply(mesh, cuts, thr, opts.ends, &stop, &mut Work::new())?.0;
+    let (mut res, _, bent) = cells::apply(mesh, cuts, thr, opts.ends, &stop, &mut Work::new())?;
     res.cut_edges.extend(between);
     res.cut_edges.sort_unstable();
     let faces = (0..).zip(&sides.faces).zip(&whole);
     let faces = faces.filter(|((_, own), whole)| **whole && **own == Some(true));
     res.inside.extend(faces.map(|((f, _), _)| FaceId(f)));
     if let Some(h) = hidden {
-        res.inside = project::in_sight(mesh, view, line, h, &res.inside, thr);
+        res.inside = project::in_sight(mesh, view, h, &res.inside, &bent);
     }
     res.inside.sort_unstable();
     Ok(res)

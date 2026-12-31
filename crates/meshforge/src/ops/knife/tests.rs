@@ -825,6 +825,57 @@ fn half_hidden_pieces_go_by_their_middle() {
     }
 }
 
+/// Of a closed line what is half in sight or more is cut and selected, and no
+/// less: whichever corner the faces start at, and wherever the rim of what is
+/// before them runs.
+#[test]
+fn half_in_sight_is_enough() {
+    // A roof over the left of a floor over [-1, 1], up to `x`.
+    let cut = |x: f32, p: &[Point3], by: usize| {
+        let pos = [
+            [-1.0, -1.0, 0.0],
+            [1.0, -1.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [-1.0, 1.0, 0.0],
+            [-3.0, -2.0, 1.0],
+            [x, -2.0, 1.0],
+            [x, 2.0, 1.0],
+            [-3.0, 2.0, 1.0],
+        ];
+        let mut faces = vec![vec![0, 1, 2, 3], vec![4, 5, 6, 7]];
+        faces.iter_mut().for_each(|f| f.rotate_left(by));
+        let mut m = Mesh::from_polygons(&pos, &faces).unwrap();
+        let r = knife_project(&mut m, p, &DOWN).unwrap();
+        let low = |v: VertId| m.position(v)[2] == 0.0;
+        let cut = r
+            .cut_edges
+            .iter()
+            .any(|e| low(m.from_vertex(e.halfedge(0))));
+        let inside = (r.inside.iter()).any(|&f| m.face_vertices(f).all(low));
+        (cut, inside)
+    };
+    let square = |s: f32| [[-s, -s, 0.0], [s, -s, 0.0], [s, s, 0.0], [-s, s, 0.0]];
+    for by in 0..4 {
+        for (x, seen) in [
+            (-0.9, true),
+            (-0.1, true),
+            (0.0, true),
+            (0.1, false),
+            (0.9, false),
+        ] {
+            // All round the floor, which is not cut; and a square in it, whose
+            // line and inside are in sight by as much.
+            assert_eq!(
+                cut(x, &square(1.5), by),
+                (false, seen),
+                "roof to {x}, from {by}"
+            );
+            let got = cut(0.5 * x, &square(0.5), by);
+            assert_eq!(got, (seen, seen), "square, roof to {x}, from {by}");
+        }
+    }
+}
+
 /// Refused cuts leave the mesh alone, and the prediction (what the command
 /// budget reads) is what a cut leaves.
 #[test]
@@ -1472,6 +1523,18 @@ bad.len()
                 );
                 for what in parts.iter().take(4) {
                     out += &format!("PARTS {what}\n");
+                }
+                if only == check::Kind::Sight {
+                    let [asked, between, dim] = sum.shared;
+                    out += &format!(
+                        "HALVES {only:?}: of {asked} parts inside {between} are between two and three fifths in sight, {:.2} % ({dim} of them known by less than four fifths); numbered otherwise {} of {} cuts differ by such; faces asked for the line cut {}, left out {}, and not as it meets itself {}\n",
+                        100.0 * between as f64 / asked.max(1) as f64,
+                        sum.halves,
+                        sum.cuts,
+                        sum.pieces[0],
+                        sum.pieces[1],
+                        sum.pieces[2]
+                    );
                 }
                 for (n, hex) in passed.iter().take(10) {
                     out += &format!("PASSED {only:?}:{hex} {n:?}\n");
