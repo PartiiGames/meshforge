@@ -653,7 +653,7 @@ fn back_up(path: &str, version: u64, now: &mut File, content: (u64, u64)) -> Cli
 /// to end the call; one that is full or broken is.
 fn synced(r: std::io::Result<()>) -> std::io::Result<()> {
     let cannot: &[i32] = if cfg!(target_os = "macos") {
-        &[45] // ENOTSUP
+        &[22, 25, 45, 102] // EINVAL, ENOTTY, ENOTSUP, EOPNOTSUPP
     } else if cfg!(target_os = "linux") {
         &[22, 38, 95] // EINVAL, ENOSYS, EOPNOTSUPP
     } else {
@@ -754,7 +754,7 @@ mod tests {
         let sync = |n| synced(Err(std::io::Error::from_raw_os_error(n)));
         let mac = cfg!(target_os = "macos");
         let (cannot, full) = if mac {
-            (&[45][..], 69)
+            (&[22, 25, 45, 102][..], 69)
         } else {
             (&[22, 38, 95][..], 122)
         };

@@ -38,8 +38,8 @@ For game code written against rc.1, the short upgrade guide is
 - A session file keeps its mode when it is saved (Unix), and its owner and
   group where the caller may set them. One that somebody had made private
   (0600) used to become a file with the default mode, usually readable by
-  everyone. The copy (`.v1.bak`) is as private as the session. New files get the
-  default mode as before.
+  everyone. The copy (`.v1.bak`) is as private as the session (ACLs
+  aside). New files get the default mode as before.
 - Every error of `apply --session` has `session_saved`, also one that ends the
   call before the session is opened (a wrong command line aside). Memory refused
   while a file is read gives `too_much_work`, not `io`.
