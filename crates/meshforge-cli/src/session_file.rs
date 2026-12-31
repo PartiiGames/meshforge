@@ -89,20 +89,33 @@ pub struct Saved {
     pub backup: Option<String>,
 }
 
-/// Tells one content from another (within this process). It reads a piece at
-/// a time: a session can be large, and memory short.
+/// Tells one content from another (within this process).
 fn stamp(mut r: impl Read) -> std::io::Result<(u64, u64)> {
+    let mut h = std::hash::DefaultHasher::new();
+    let mut len = 0;
+    pieces(&mut r, &mut |piece| {
+        h.write(piece);
+        len += piece.len() as u64;
+        Ok(())
+    })?;
+    Ok((len, h.finish()))
+}
+
+/// All of `r`, a piece at a time, as a session can be large and memory short.
+/// They are of one size but for the last. (`std::io::copy` brings code of its
+/// own for every kind of file there is.)
+fn pieces(
+    mut r: &mut dyn Read,
+    each: &mut dyn FnMut(&[u8]) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     const PIECE: u64 = 1 << 16;
-    let (mut h, mut len) = (std::hash::DefaultHasher::new(), 0);
     let mut piece = Vec::with_capacity(PIECE as usize);
     loop {
         piece.clear();
-        let n = (&mut r).take(PIECE).read_to_end(&mut piece)?;
-        if n == 0 {
-            return Ok((len, h.finish()));
+        if (&mut r).take(PIECE).read_to_end(&mut piece)? == 0 {
+            return Ok(());
         }
-        h.write(&piece);
-        len += n as u64;
+        each(&piece)?;
     }
 }
 
@@ -587,7 +600,7 @@ mod turns {
 fn back_up(path: &str, version: u64, now: &mut File, content: (u64, u64)) -> CliResult<String> {
     let mut write = |mut f: File| {
         now.rewind()?;
-        std::io::copy(now, &mut f)?;
+        pieces(now, &mut |piece| f.write_all(piece))?;
         f.sync_all()
     };
     let same = |name: &str| File::open(name).and_then(stamp).is_ok_and(|s| s == content);

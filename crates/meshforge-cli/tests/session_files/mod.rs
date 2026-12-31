@@ -645,6 +645,8 @@ pub fn open_all_again(
         if then != now {
             return Err("a new limit changed more than that".into());
         }
+        // (`--max-total-faces` is kept in the file, and `info` shows it.)
+        was["info"]["max_total_faces"] = json!(limit);
         let apply = |c: &Value| run_with(d, &["apply", "-", "--session", file], &c.to_string());
         if apart {
             apply(&json!([add[0]]))?;
