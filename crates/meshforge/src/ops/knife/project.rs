@@ -658,6 +658,7 @@ fn face_bits(
         if corners.iter().all(|c| c.0 > 0.0) || corners.iter().all(|c| c.0 < 0.0) {
             continue;
         }
+        let had = bits.len();
         own.clear();
         for (t, tri) in fan.tris.iter().enumerate() {
             let c = tri.map(|c| corners[c as usize]);
@@ -748,35 +749,41 @@ fn face_bits(
         if let Some(h) = hidden.filter(|_| !line.closed) {
             visible(mesh, &fan, h, &mut own, &mut tips, tip);
         }
-        // Where the line touches all three corners of a triangle it goes along
-        // two of its sides: also what another triangle has of it along the
-        // third, a diagonal, which is there or not by how the face is split.
-        let mut over: Vec<Option<usize>> = vec![None; fan.wires.len()];
-        let mut thin = vec![false; fan.tris.len()];
-        for (t, c) in fan.tris.iter().enumerate() {
-            if c.iter().all(|&c| corners[c as usize].0 == 0.0) {
-                let r = c.map(|c| corners[c as usize].1.r);
-                let mid = (0..3).find(|&i| {
-                    let (a, b) = (r[(i + 1) % 3], r[(i + 2) % 3]);
-                    a.min(b) < r[i] && r[i] < a.max(b)
-                });
-                let Some(i) = mid else { continue };
-                let w = fan.sides[t][(i + 1) % 3];
-                if !fan.is_edge(w) {
-                    thin[t] = true;
-                    over[w as usize].get_or_insert(t);
-                }
-            }
+        if corners.iter().filter(|c| c.0 == 0.0).count() > 2 {
+            let (links, ran): (Vec<Bit>, _) = own.iter().map(|x| x.1).partition(|x| x.run.link);
+            bits.extend(links);
+            bits.extend(over_corners(mesh, &fan, ran, &corners));
+        } else {
+            bits.extend(own.iter().map(|x| x.1));
         }
-        let (links, ran): (Vec<Bit>, Vec<Bit>) =
-            (own.iter().map(|x| x.1)).partition(|x| x.run.link);
-        let ran = super::surface::lead_over(mesh, &fan, ran, &over, &thin);
-        work.add(0, (links.len() + ran.len()) as u64)
-            .then_some(())?;
-        bits.extend(links);
-        bits.extend(ran);
+        work.add(0, (bits.len() - had) as u64).then_some(())?;
     }
     (!bits.is_empty()).then_some(Cut { fan, bits, tips })
+}
+
+/// The bits of one segment, led over the corners it touches: where those are
+/// all three of a triangle, it goes along two of its sides. The triangle
+/// beside it has it along the third, a diagonal, which is there or not by how
+/// the face is split.
+fn over_corners(mesh: &Mesh, fan: &Fan, bits: Vec<Bit>, corners: &[(f64, Hit)]) -> Vec<Bit> {
+    let mut over: Vec<Option<usize>> = vec![None; fan.wires.len()];
+    let mut thin = vec![false; fan.tris.len()];
+    for (t, tri) in fan.tris.iter().enumerate() {
+        let c = tri.map(|c| corners[c as usize]);
+        if c.iter().any(|c| c.0 != 0.0) {
+            continue;
+        }
+        let r = c.map(|c| c.1.r);
+        for i in 0..3 {
+            let (a, b) = (r[(i + 1) % 3], r[(i + 2) % 3]);
+            let w = fan.sides[t][(i + 1) % 3];
+            if a.min(b) < r[i] && r[i] < a.max(b) && !fan.is_edge(w) {
+                thin[t] = true;
+                over[w as usize].get_or_insert(t);
+            }
+        }
+    }
+    super::surface::lead_over(mesh, fan, bits, &over, &thin)
 }
 
 /// Where the point `q` of the line is in triangle `t`: at a corner, or on a
