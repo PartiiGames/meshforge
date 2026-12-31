@@ -30,6 +30,8 @@ pub(super) struct Spec {
     pub rim: Rim,
     /// Two tyres side by side.
     pub twin: bool,
+    /// Lighter far away, where the bright edge of the rim is left out.
+    pub pale: bool,
 }
 
 fn metal(tag: &'static str, color: P3) -> Look {
@@ -108,6 +110,8 @@ pub(super) fn wheel(b: &mut Shell, s: Spec, design: u32, detail: Detail) {
     let far_away = matches!(detail, Detail::Far | Detail::Least);
     let n = if detail == Detail::Least {
         8
+    } else if detail == Detail::Far && s.rim == Rim::Farm {
+        18
     } else {
         step(if s.rim == Rim::Alloy { 26 } else { 22 }, 14, 12)
     };
@@ -209,7 +213,11 @@ pub(super) fn wheel(b: &mut Shell, s: Spec, design: u32, detail: Detail) {
     let back = if far_away { 0.35 * h } else { -0.12 * h };
     // Far away the wall has the mean colour of what is left out between the
     // spokes: brake disc, dish and the dark behind them.
-    let wall = if far_away { [0.11, 0.115, 0.125] } else { BLACK };
+    let wall = match (far_away, s.pale) {
+        (false, _) => BLACK,
+        (true, false) => [0.11, 0.115, 0.125],
+        (true, true) => [0.16, 0.165, 0.175],
+    };
     plate(b, 0.73 * r, -0.6 * h, back, step(14, 8, 6), trim("rim", wall));
     if near {
         plate(b, 0.46 * r, -0.2 * h, 0.08 * h, 16, metal("brake", STEEL));
@@ -301,8 +309,9 @@ fn steel(b: &mut Shell, s: Spec, h: f32, n: usize, design: u32, detail: Detail) 
     let dark = trim("rim", BLACK);
     let far_away = matches!(detail, Detail::Far | Detail::Least);
     if far_away {
-        stub(b, [0.0; 2], 0.73 * r, [-0.6 * h, 0.45 * h], 8, metal("rim", color.map(|c| 0.72 * c)));
-        stub(b, [0.0; 2], 0.22 * r, [0.0, 0.66 * h], 5, look);
+        let (n, wide, k) = if farm { (14, 0.735, 1.0) } else { (8, 0.73, 0.9) };
+        stub(b, [0.0; 2], wide * r, [-0.6 * h, if farm { 0.84 * h } else { 0.45 * h }], n, metal("rim", color.map(|c| k * c)));
+        stub(b, [0.0; 2], 0.22 * r, [0.0, if farm { h } else { 0.66 * h }], 5, look);
         return;
     }
     let lip = 0.735 * r;

@@ -364,13 +364,16 @@ fn bed(b: &mut Shell, l: &Lay, ring: &[u32], across: usize, at: usize, deck: Loo
         .map(|&v| b.pos[v as usize])
         .map(|p| [p[0], p[2]])
         .collect();
-    let out = outs(&plan);
+    // Towards the tail's corners the walls close in like the skin itself:
+    // a line moved inwards would fold there.
+    let turn = l.s.tail + l.s.bend[1];
     // Over the wheels, with room for their arches.
     let floor = l.arch_y + l.arch_r + 0.03;
     let (mut inner, mut low) = (vec![edge[across - 1]], Vec::new());
-    for (k, &v) in rim.iter().enumerate().skip(1) {
-        let (p, o) = (b.pos[v as usize], out[k]);
-        inner.push(b.vert([(p[0] - o[0] * WALL).max(0.0), p[1], p[2] - o[1] * WALL]));
+    for (&v, q) in rim.iter().zip(&plan).skip(1) {
+        let z = q[1] + (turn - q[1]).max(0.0) * WALL / l.s.bend[1];
+        let y = b.pos[v as usize][1];
+        inner.push(b.vert([q[0] * (1.0 - WALL / plan[0][0]), y, z]));
     }
     for &v in &inner {
         let p = b.pos[v as usize];
@@ -413,6 +416,9 @@ fn point(l: &Lay, c: &Cols, i: usize, row: usize) -> P3 {
         let root = c.plan[if tail { n - 1 - c.nose } else { c.nose }];
         let deep = if tail { root[1] - l.s.tail } else { l.nose() - root[1] };
         let e = if tail { ins[2] } else { ins[1] };
+        // A nose cut short by large wheels keeps its shape, flatter.
+        let most = l.s.rows[l.s.rows.len() - 1][if tail { 3 } else { 2 }];
+        let e = if l.s.build == Build::Car { e } else { e * (0.8 * deep / most).min(1.0) };
         (
             p[0] * (root[0] - ins[0]) / root[0],
             root[1] + (p[1] - root[1]) * (1.0 - e / deep),
@@ -525,7 +531,8 @@ pub(super) fn tub(b: &mut Shell, l: &Lay) -> Tub {
     let across = c.nose - l.n(2, 1);
     let deck_look = paint("body", Uv::Top);
     // The glass house stands on all but its edge.
-    let hidden = [l.s.belt_z[0] + 0.12, l.s.belt_z[1] - 0.14];
+    let front = if l.s.build == Build::Sports { 0.32 } else { 0.14 };
+    let hidden = [l.s.belt_z[0] + 0.12, l.s.belt_z[1] - front];
     let height = |x, z, w, e| {
         // Rises from the edges without a step.
         let y = l.shoulder.at(z);

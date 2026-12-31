@@ -159,7 +159,6 @@ pub(super) fn car() -> Style {
         dark: [0.052; 3],
         rear: Rear::Lid,
         slab: 0.0,
-        foot: -0.16,
         mirror: 1.0,
         grain: 1.0,
     }
@@ -173,7 +172,7 @@ pub(super) fn sports() -> Style {
         length: 4.4,
         half: 0.96,
         height: 1.18,
-        axle: [1.30, -1.26],
+        axle: [1.26, -1.26],
         wheel_r: 0.355,
         wheel_w: 0.27,
         outer: [0.96, 0.96],
@@ -223,7 +222,6 @@ pub(super) fn sports() -> Style {
         map: [0.98, 0.90],
         dark: [0.060, 0.052, 0.085],
         mouth: true,
-        foot: -0.36,
         mirror: 0.85,
         ..car()
     }
@@ -433,7 +431,7 @@ pub(super) fn truck() -> Style {
         crown: vec![[1.56, 0.0], [3.0, 0.02], [3.5, 0.02]],
         belt_z: [1.60, 3.36],
         roof_z: [1.66, 2.98],
-        belt_half: 1.025,
+        belt_half: 0.985,
         roof_half: 0.90,
         glass: vec![
             [0.060, 0.06, 0.80],

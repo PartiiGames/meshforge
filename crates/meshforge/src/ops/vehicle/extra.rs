@@ -95,9 +95,6 @@ pub(super) fn tall_mirror(b: &mut Shell, l: &Lay) {
 }
 
 pub(super) fn sports(b: &mut Shell, l: &Lay) {
-    if l.far {
-        return;
-    }
     // Skirts between the wheels.
     let s = &l.s;
     let (z0, z1) = (s.axle[1] + l.block + 0.02, s.axle[0] - l.block - 0.02);
@@ -105,29 +102,30 @@ pub(super) fn sports(b: &mut Shell, l: &Lay) {
         b.cube(
             [x * (s.half - 0.045), s.floor + 0.012, 0.5 * (z0 + z1)],
             [0.060, 0.022, 0.5 * (z1 - z0)],
-            0.010,
+            if l.far { 0.0 } else { 0.010 },
             trim("body", PLASTIC),
         );
     }
 }
 
 pub(super) fn pickup(b: &mut Shell, l: &Lay) {
-    if l.far {
-        return;
-    }
     // Running boards and a tow bar.
     let y = l.s.floor + 0.02;
+    let hook = l.sill(l.s.tail) + 0.02;
     let (z0, z1) = (l.s.axle[1] + l.block + 0.06, l.s.axle[0] - l.block - 0.06);
     for x in [-0.90, 0.90] {
         b.cube(
             [x, y, 0.5 * (z0 + z1)],
             [0.085, 0.028, 0.5 * (z1 - z0)],
-            0.012,
+            if l.far { 0.0 } else { 0.012 },
             trim("body", PLASTIC),
         );
     }
+    if l.far {
+        return;
+    }
     b.cube(
-        [0.0, y, l.s.tail + 0.02],
+        [0.0, hook, l.s.tail + 0.02],
         [0.05, 0.035, 0.12],
         0.0,
         trim("body", BLACK),
@@ -287,9 +285,9 @@ pub(super) fn bus(b: &mut Shell, l: &Lay) {
     }
     // Marker lamps along the sides.
     let (v0, f0) = (b.pos.len(), b.faces.len());
-    for z in [1.55, -1.60, -4.9] {
+    for z in [1.55, -1.60, -4.6] {
         b.cube(
-            [s.half - 0.012, 0.66, z],
+            [l.width(z) - 0.012, 0.66, z],
             [0.018, 0.022, 0.05],
             0.0,
             trim("reflectors", AMBER),
@@ -349,8 +347,15 @@ pub(super) fn truck(b: &mut Shell, l: &Lay) {
         }
     }
     // The frame, and beams between it and the box.
-    for x in [-0.40, 0.40] {
-        b.cube([x, 0.84, -0.55], [0.045, 0.11, 2.75], 0.0, dark);
+    if l.far {
+        b.cube([0.0, 0.84, -0.59], [0.445, 0.11, 2.79], 0.0, dark);
+        // The guards at both sides in one, through the frame.
+        let look = trim("box", [0.28, 0.285, 0.295]);
+        b.cube([0.0, 0.75, -0.30], [1.04, 0.12, 0.62], 0.0, look);
+    } else {
+        for x in [-0.40, 0.40] {
+            b.cube([x, 0.84, -0.59], [0.045, 0.11, 2.79], 0.0, dark);
+        }
     }
     for i in 0..l.n(5, 2) {
         let z = lerp(z0 + 0.25, z1 - 0.25, i as f32 / (l.n(5, 2) - 1) as f32);
@@ -394,7 +399,8 @@ pub(super) fn truck(b: &mut Shell, l: &Lay) {
         b.cube([x * 0.6, 0.71, z0 + 0.11], [0.035, 0.20, 0.03], 0.0, dark);
     }
     // Mudguards over the rear wheels.
-    let c = [l.hub(1), s.axle[1]];
+    // No lower than what holds them.
+    let c = [l.hub(1).max(0.36), s.axle[1]];
     let x1 = s.outer[1] + 0.005;
     let x0 = x1 - l.wheel_wide(1) - 0.03;
     let (v0, f0) = (b.pos.len(), b.faces.len());
@@ -408,13 +414,20 @@ pub(super) fn truck(b: &mut Shell, l: &Lay) {
         dark,
     );
     // They hang on the frame.
+    let top = c[0] + l.radius(1) + 0.055;
     b.cube(
-        [0.5 * (x0 + 0.40), l.hub(1) + l.radius(1) + 0.055, s.axle[1]],
-        [0.5 * (x0 - 0.40) + 0.04, 0.025, 0.04],
+        [0.5 * (x0 + 0.40), 0.5 * (top + 0.80), s.axle[1]],
+        [
+            0.5 * (x0 - 0.40) + 0.04,
+            0.5 * (top - 0.80).abs() + 0.03,
+            0.04,
+        ],
         0.0,
         dark,
     );
     b.mirror_since(v0, f0);
+    // The axle hangs on a beam between the frame's sides.
+    b.cube([0.0, 0.846, s.axle[1]], [0.41, 0.043, 0.074], 0.0, dark);
     // A tank on the left, a battery box on the right, guards behind them.
     let sides = l.n(12, 6);
     b.rod(
@@ -563,7 +576,7 @@ pub(super) fn tractor(b: &mut Shell, l: &Lay) {
     // Engine, gearbox, front carrier with its weights.
     b.cube([0.0, 0.83, 0.85], [0.24, 0.20, 0.80], bevel(0.03), iron);
     b.cube([0.0, 0.86, -0.62], [0.27, 0.27, 0.72], bevel(0.05), iron);
-    b.cube([0.0, 0.86, 1.72], [0.17, 0.10, 0.22], 0.0, iron);
+    b.cube([0.0, 0.86, 1.72], [0.25, 0.10, 0.22], 0.0, iron);
     for i in 0..l.n(5, 1) {
         let x = if l.far { 0.0 } else { 0.11 * (i as f32 - 2.0) };
         let w = if l.far { 0.27 } else { 0.050 };
@@ -599,7 +612,7 @@ pub(super) fn tractor(b: &mut Shell, l: &Lay) {
     );
 
     // Mudguards beside the cab.
-    let c1 = [hub, s.axle[1]];
+    let c1 = [hub.max(0.72), s.axle[1]];
     let r = l.radius(1) + 0.055;
     let x1 = s.outer[1] - 0.02;
     let (v0, f0) = (b.pos.len(), b.faces.len());
@@ -614,11 +627,14 @@ pub(super) fn tractor(b: &mut Shell, l: &Lay) {
         paint("fenders", FLAT),
     );
     // Their inner sides close the gap to the cab.
-    let (n, inner) = (l.n(14, 6), 0.62 * r);
+    let n = l.n(14, 6);
     let rings: Vec<Vec<P3>> = (0..=n)
         .map(|i| {
             let (sn, cs) = sincos(lerp(arc[0] + 0.02, arc[1] - 0.02, i as f32 / n as f32));
             let q = |x: f32, r: f32| [x, c1[0] + cs * r, c1[1] + sn * r];
+            // They run out to the front.
+            let t = i as f32 / n as f32;
+            let inner = r * lerp(0.62, 0.94, ((t - 0.65) / 0.35).max(0.0));
             vec![
                 q(0.58, inner),
                 q(0.62, inner),
@@ -638,7 +654,9 @@ pub(super) fn tractor(b: &mut Shell, l: &Lay) {
     let ax = [[-1.0, 0.0, 0.0], [0.0, -sn, cs], [0.0, cs, sn]];
     panel(b, p, ax, [0.13, 0.055, 0.025], at::TAIL, lamp("taillights"));
     // Steps under the doors, on a side plate.
-    if !l.far {
+    if l.far {
+        b.cube([0.66, 0.78, 0.26], [0.09, 0.26, 0.12], 0.0, black);
+    } else {
         b.cube([0.585, 0.80, 0.26], [0.018, 0.30, 0.13], 0.0, black);
         for y in [0.52, 0.76, 1.00] {
             b.cube([0.66, y, 0.26], [0.09, 0.014, 0.12], 0.0, iron);
@@ -653,12 +671,12 @@ pub(super) fn tractor(b: &mut Shell, l: &Lay) {
             lamp("headlights"),
         );
         // Lower links behind.
-        b.cube([0.30, 0.56, -1.62], [0.030, 0.035, 0.36], 0.0, iron);
+        b.cube([0.235, 0.61, -1.62], [0.030, 0.035, 0.36], 0.0, iron);
     }
     // Mirrors on arms.
     let y = l.at_cabin(0.62);
     let arm = [
-        [cabin_x(l, 0.8) - 0.05, l.at_cabin(0.8), 0.18],
+        [cabin_x(l, 0.8) - 0.06, l.at_cabin(0.8), 0.02],
         [0.86, y + 0.10, 0.36],
     ];
     b.rod(
@@ -694,23 +712,7 @@ pub(super) fn tractor(b: &mut Shell, l: &Lay) {
         0.0,
         trim("exhaust", PLASTIC),
     );
-    if l.far {
-        return;
-    }
-    pipe(b, 0.44, [1.12, 1.86], 0.040, trim("engine", PLASTIC));
-    pipe(b, 0.44, [1.84, 2.00], 0.080, trim("engine", PLASTIC));
-    b.cube(
-        [0.40, 1.18, 0.62],
-        [0.07, 0.05, 0.05],
-        0.0,
-        trim("engine", PLASTIC),
-    );
     // Openings in the sides of the bonnet.
-    let vent = Look {
-        mat: Mat::Trim,
-        color: [0.09, 0.09, 0.095],
-        ..lamp("grille")
-    };
     for side in [-1.0f32, 1.0] {
         let ax = [[0.0, 0.0, -side], Y, [side, 0.0, 0.0]];
         panel(
@@ -721,6 +723,19 @@ pub(super) fn tractor(b: &mut Shell, l: &Lay) {
             at::VENT,
             vent,
         );
+    }
+    pipe(b, 0.44, [1.12, 1.86], 0.040, trim("engine", PLASTIC));
+    pipe(b, 0.44, [1.84, 2.00], 0.080, trim("engine", PLASTIC));
+    b.cube(
+        [0.40, 1.18, 0.62],
+        [0.07, 0.05, 0.05],
+        0.0,
+        trim("engine", PLASTIC),
+    );
+    if l.far {
+        return;
+    }
+    for side in [-1.0f32, 1.0] {
         // Filters on the engine.
         b.rod(
             &[[side * 0.29, 0.98, 0.72], [side * 0.29, 0.76, 0.72]],

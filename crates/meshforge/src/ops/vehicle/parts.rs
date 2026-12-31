@@ -2,7 +2,7 @@
 //! and the optional parts.
 
 use super::cabin::{Cabin, GLASS};
-use super::layout::{at, Build, Lay};
+use super::layout::{at, Build, Lay, Style};
 use super::shell::{add, cross, norm, Look, Mat, Shell, Uv, P3};
 use super::wheel::{wheel, Detail, Spec};
 use super::tub::{paint, trim, Tub, BLACK, CHROME, PLASTIC, WHITE};
@@ -73,9 +73,11 @@ pub(super) fn parts(b: &mut Shell, l: &Lay, t: &Tub, c: &Cabin) {
         let n = norm([0.0, n[1] * 0.4, n[2]]);
         let up = cross(n, X);
         let up = if up[1] < 0.0 { [-up[0], -up[1], -up[2]] } else { up };
-        let at0 = add([0.0, p[1], p[2]], n, 0.004);
+        // In a sunk mouth it reaches back to the grille.
+        let deep = if s.mouth && !rear { 0.035 } else { 0.012 };
+        let at0 = add([0.0, p[1], p[2]], n, 0.016 - deep);
         let f0 = b.faces.len();
-        b.block(at0, [X, up, n], [0.25, 0.056, 0.012], if l.far { 0.0 } else { 0.004 }, plate);
+        b.block(at0, [X, up, n], [0.25, 0.056, deep], if l.far { 0.0 } else { 0.004 }, plate);
         // The whole picture on the front, its border on the edges.
         for f in f0..b.faces.len() {
             let side = if rear { -1.0 } else { 1.0 };
@@ -201,7 +203,8 @@ pub(super) fn wipers(b: &mut Shell, c: &Cabin) {
 fn door_mirror(b: &mut Shell, l: &Lay) {
     let s = &l.s;
     let z = s.belt_z[1] - 0.42;
-    let w = l.width(z) - 0.06;
+    // The sports car's upper edge lies further in.
+    let w = l.width(z) - if s.build == Build::Sports { 0.10 } else { 0.06 };
     let y = l.shoulder.at(z);
     if !l.far {
         let foot = |x: f32, y: f32, hy: f32, hz: f32| -> Vec<P3> {
@@ -248,7 +251,7 @@ fn door_mirror(b: &mut Shell, l: &Lay) {
                 .map(|q| add(add(add(cm, ax, u), Y, y + q[1] * 0.066 * k * s.mirror), az, q[0] * 0.075 * k))
                 .collect()
         };
-        b.loft(&[ring(-0.23, -0.085, 0.30), ring(-0.085, 0.0, 1.0), ring(0.095, 0.0, 0.80)], look);
+        b.loft(&[ring(-0.23, if s.build == Build::Sports { -0.115 } else { -0.085 }, 0.30), ring(-0.085, 0.0, 1.0), ring(0.095, 0.0, 0.80)], look);
     } else {
         let rings = [
             pod(-0.100, 0.55, 0.60),
@@ -285,11 +288,17 @@ pub(super) fn axles(b: &mut Shell, l: &Lay) {
     }
 }
 
+/// Whether the roof is so long that a spare wheel fits between two bars.
+fn long(s: &Style) -> bool {
+    s.roof_z[1] - s.roof_z[0] > 3.0
+}
+
 /// Two rails along the roof on feet, and bars across.
 pub(super) fn rack(b: &mut Shell, l: &Lay) {
     let s = &l.s;
     let roof = l.top();
-    let x = s.roof_half - 0.14;
+    // On a long, flat roof its feet stand further in.
+    let x = s.roof_half - if long(s) { 0.26 } else { 0.14 };
     let (z0, z1) = (s.roof_z[0] + 0.24, s.roof_z[1] - 0.22);
     let y = roof + 0.045;
     let look = trim("roof_rack", PLASTIC);
@@ -349,10 +358,22 @@ pub(super) fn spare(b: &mut Shell, l: &Lay, design: u32, rack: bool) {
     let (v0, f0) = (b.pos.len(), b.faces.len());
     // The style's own size, whatever the road wheels: it must fit the roof.
     let detail = if l.far { Detail::Least } else { Detail::Mid };
-    let spec = Spec { r: l.s.wheel_r, w: l.s.wheel_w, rim: l.s.rim, twin: false };
+    let spec = Spec { r: l.s.wheel_r, w: l.s.wheel_w, rim: l.s.rim, twin: false, pale: l.s.build != Build::Car };
     wheel(b, spec, design, detail);
-    let y = l.top() + 0.5 * l.s.wheel_w + if rack { 0.06 } else { -0.012 };
-    let z = 0.5 * (l.s.roof_z[0] + l.s.roof_z[1]);
+    // A short roof curves down more towards its ends.
+    let low = if l.s.build == Build::Car || l.s.slab > 0.0 {
+        0.0
+    } else {
+        let e = ((0.5 * (l.s.roof_z[1] - l.s.roof_z[0]) - 0.16) / 0.60).min(1.0);
+        0.045 * (1.0 - e * (2.0 - e))
+    };
+    let y = l.top() + 0.5 * l.s.wheel_w + if rack { 0.06 } else { -0.012 - low - if l.s.build == Build::Car { 0.0 } else { 0.02 } };
+    let z = if rack && long(&l.s) {
+        // On the front bar.
+        l.s.roof_z[1] - 0.22 - 0.08 - 0.5 * l.s.wheel_r
+    } else {
+        0.5 * (l.s.roof_z[0] + l.s.roof_z[1])
+    };
     // The axle turns from +X to +Y.
     b.map_since(v0, |p| [-p[1], p[0] + y, p[2] + z]);
     for f in &mut b.faces[f0..] {

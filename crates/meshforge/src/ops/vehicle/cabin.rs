@@ -66,10 +66,12 @@ pub(super) fn cabin(b: &mut Shell, l: &Lay) -> Cabin {
     } else {
         LEVELS.to_vec()
     };
-    levels[0][0] = s.foot;
-    if l.far && s.build != Build::Car {
+    if l.far && !matches!(s.build, Build::Car | Build::Tractor) {
         // The trim at the belt starts in the body: one level less.
         levels.remove(1);
+        if s.build == Build::Pickup {
+            levels.remove(3);
+        }
     }
     // Rear and front `z` at a share of the height.
     let ends = |t: f32| {
@@ -164,6 +166,12 @@ pub(super) fn cabin(b: &mut Shell, l: &Lay) -> Cabin {
                 g[i][0] = g[i][0].min(x - 0.002);
             }
         }
+    }
+
+    // A level floor, under the lowest dip of the body's edge.
+    if s.build != Build::Car {
+        let y = grid[0].iter().map(|p| p[1]).fold(f32::MAX, f32::min);
+        grid[0].iter_mut().for_each(|p| p[1] = y);
     }
 
     let ids: Vec<Vec<u32>> = grid.iter().map(|g| b.verts(g)).collect();
@@ -263,8 +271,9 @@ pub(super) fn cabin(b: &mut Shell, l: &Lay) -> Cabin {
         paint("roof", Uv::Top),
     );
     let under = trim("underside", BLACK);
-    // Along a level side it has no area: there one face takes it all.
-    let whole = if matches!(s.build, Build::Car | Build::Sports) { n } else { nq - 1 };
+    // Along the sides of a level floor it has no area: there one face takes
+    // it all.
+    let whole = if s.build == Build::Car { n } else { nq - 1 };
     for i in 0..(n / 2).min(whole + 1) {
         let j = n - 1 - i;
         if i == whole {

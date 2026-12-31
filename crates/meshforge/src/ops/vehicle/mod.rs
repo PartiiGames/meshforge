@@ -271,6 +271,7 @@ pub fn vehicle(p: &VehicleParams) -> Result<Vec<VehicleObject>, ShapeError> {
         w: l.s.wheel_w * [1.0, l.s.rear_wheel[1]][i],
         rim: l.s.rim,
         twin: l.s.twin && i == 1,
+        pale: l.s.build != Build::Car,
     };
     let turned = |i: usize| {
         let mut w = Shell::default();
