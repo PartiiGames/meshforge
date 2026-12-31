@@ -537,11 +537,30 @@ pub fn open_all_again(
             || -> Value { serde_json::from_slice(&std::fs::read(d.join(file)).unwrap()).unwrap() };
         let before = log();
         let n = before["log"].as_array().unwrap().len();
-        // Only looked at, it stays a file of the old format: all that was in
-        // it, and nothing more.
+        // Only looked at, it is not written.
+        let raw = || std::fs::read(d.join(file)).unwrap();
+        let was_raw = raw();
         let look = json!([{"op": "query"}, {"op": "list_checkpoints"}]).to_string();
         run_with(d, &["apply", "-", "--session", file], &look)?;
+        if raw() != was_raw {
+            return Err("a query changed the file".into());
+        }
+        // Saved without a new command, it stays a file of the old format: all
+        // that was in it, and nothing more.
+        let limit = before["max_total_faces"].as_u64().unwrap_or(1_000_000);
+        let (limit_arg, look) = (limit.to_string(), r#"{"op":"query"}"#);
+        let args = [
+            "apply",
+            "--session",
+            file,
+            "-e",
+            look,
+            "--max-total-faces",
+            &limit_arg,
+        ];
+        run(d, &args)?;
         let (mut then, mut now) = (before.clone(), log());
+        then["max_total_faces"] = json!(limit);
         for v in [&mut then, &mut now] {
             v.as_object_mut().unwrap().remove("meshforge");
         }
@@ -551,7 +570,7 @@ pub fn open_all_again(
             now["log"] = then["log"].clone();
         }
         if then != now {
-            return Err("a query changed the file".into());
+            return Err("a new limit changed more than that".into());
         }
         let apply = |c: &Value| run_with(d, &["apply", "-", "--session", file], &c.to_string());
         if apart {
