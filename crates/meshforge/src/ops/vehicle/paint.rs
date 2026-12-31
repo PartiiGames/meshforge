@@ -229,7 +229,7 @@ pub(super) fn atlas(l: &Lay) -> Vec<[u8; 4]> {
 
 /// Whether a bonnet opens in front of the windscreen.
 fn bonnet(l: &Lay) -> bool {
-    matches!(l.s.build, Build::Car | Build::Pickup | Build::Van)
+    matches!(l.s.build, Build::Car | Build::Sports | Build::Pickup | Build::Van)
 }
 
 /// The boot lid, the exhausts' insert and the bumper's dark strip.
@@ -305,7 +305,7 @@ fn side(c: &mut Canvas, l: &Lay) {
     // Bumper joints and the fuel flap.
     let f = s.axle[0] + l.arch_r;
     let b = s.axle[1] - l.arch_r;
-    if s.build == Build::Car {
+    if matches!(s.build, Build::Car | Build::Sports) {
         // As high as the doors' edges are.
         let d = s.door_y - 0.62;
         let q = [px(f + 0.01, 0.52 + d), px(f + 0.16, 0.56 + d), px(f + 0.24, 0.62 + d)];

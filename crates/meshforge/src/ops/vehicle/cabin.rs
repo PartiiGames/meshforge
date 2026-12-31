@@ -61,11 +61,16 @@ pub(super) fn cabin(b: &mut Shell, l: &Lay) -> Cabin {
     let ns = side.len() - 1;
     let n = 2 * nq + ns + 1;
 
-    let levels: Vec<P2> = if l.far {
+    let mut levels: Vec<P2> = if l.far {
         [0, 1, 2, 4, 6, 7].map(|i| LEVELS[i]).to_vec()
     } else {
         LEVELS.to_vec()
     };
+    levels[0][0] = s.foot;
+    if l.far && s.build != Build::Car {
+        // The trim at the belt starts in the body: one level less.
+        levels.remove(1);
+    }
     // Rear and front `z` at a share of the height.
     let ends = |t: f32| {
         let bow = 4.0 * t.max(0.0) * (1.0 - t);
@@ -152,6 +157,13 @@ pub(super) fn cabin(b: &mut Shell, l: &Lay) -> Cabin {
         for i in nq + ns..=nq + ns + corner {
             g[i][2] = g[i][2].min(g[i - 1][2] - 0.012);
         }
+        // Nor past its line: only a corner drawn in by little can.
+        if s.build != Build::Car {
+            let x = g[nq][0];
+            for i in (nq - corner..nq).chain(nq + ns + 1..=nq + ns + corner) {
+                g[i][0] = g[i][0].min(x - 0.002);
+            }
+        }
     }
 
     let ids: Vec<Vec<u32>> = grid.iter().map(|g| b.verts(g)).collect();
@@ -161,11 +173,13 @@ pub(super) fn cabin(b: &mut Shell, l: &Lay) -> Cabin {
     for r in 0..nl - 1 {
         for i in 0..n - 1 {
             let f = b.faces.len();
-            let sill = levels[r][0] >= 0.0 && levels[r + 1][0] <= 0.06;
+            let sill = (levels[r][0] >= 0.0 || r == 0) && (0.05..=0.06).contains(&levels[r + 1][0]);
             let k = i.wrapping_sub(nq);
             let is_post = k < ns && k > 0 && k < ns - 1 && post[k];
             let look = if win(r) && k < ns && blank[k] {
                 paint("body", Uv::Side)
+            } else if sill && k < ns && blank[k] {
+                paint("roof", Uv::Flat(at::PLAIN, 24.0))
             } else if sill && k < ns {
                 Look {
                     color: if s.chrome { CHROME } else { BLACK },
@@ -203,9 +217,10 @@ pub(super) fn cabin(b: &mut Shell, l: &Lay) -> Cabin {
         .chain(sides.iter().enumerate().map(|(i, p)| (p, if i < s.seats { 2 } else { 3 })))
     {
         let ends = k < 2;
-        // No seat behind the last side windows.
-        // A tractor's one seat shows from the side.
-        let k = if k < 2 && s.build == Build::Tractor { 3 } else { k };
+        // No seat behind the last side windows, nor against the ends where
+        // there is none.
+        let none = s.build == Build::Tractor || (s.build == Build::Bus && k == 1);
+        let k = if ends && none { 3 } else { k };
         let r = at::PANES.get(k).copied().unwrap_or(at::GLASS);
         let on = |p: P3| if ends { p[0] } else { -p[2] };
         let ps = || region.iter().flat_map(|&f| b.faces[f].v.iter().map(|&v| b.pos[v as usize]));
@@ -248,8 +263,16 @@ pub(super) fn cabin(b: &mut Shell, l: &Lay) -> Cabin {
         paint("roof", Uv::Top),
     );
     let under = trim("underside", BLACK);
-    for i in 0..n / 2 {
+    // Along a level side it has no area: there one face takes it all.
+    let whole = if matches!(s.build, Build::Car | Build::Sports) { n } else { nq - 1 };
+    for i in 0..(n / 2).min(whole + 1) {
         let j = n - 1 - i;
+        if i == whole {
+            let mut f = vec![ids[0][i]];
+            f.extend((i + 1..=j).rev().map(|k| ids[0][k]));
+            b.face(&f, under);
+            break;
+        }
         if j > i + 1 {
             b.face(&[ids[0][i], ids[0][j], ids[0][j - 1], ids[0][i + 1]], under);
         }

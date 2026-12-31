@@ -18,8 +18,6 @@ const FLAT: Uv = Uv::Flat(at::PLAIN, 24.0);
 /// A block whose two large faces, across `ax[2]`, show a place in the atlas.
 fn panel(b: &mut Shell, c: P3, ax: [P3; 3], h: P3, r: Rect, look: Look) {
     let f0 = b.faces.len();
-    // The narrow sides show a little too.
-    let slope = 0.2;
     let given = Look {
         uv: Uv::Given,
         ..look
@@ -28,9 +26,11 @@ fn panel(b: &mut Shell, c: P3, ax: [P3; 3], h: P3, r: Rect, look: Look) {
     for f in f0..b.faces.len() {
         let px = b.faces[f].v.iter().map(|&v| {
             let q = sub(b.pos[v as usize], c);
+            // Smaller at the back, so the narrow sides show a little too.
+            let k = 0.47 * (0.9 + 0.1 * dot(q, ax[2]) / h[2]);
             [
-                r[0] + r[2] * (0.5 + 0.47 * (dot(q, ax[0]) - slope * (h[2] - dot(q, ax[2]))) / h[0]),
-                r[1] + r[3] * (0.5 - 0.47 * dot(q, ax[1]) / h[1]),
+                r[0] + r[2] * (0.5 + k * dot(q, ax[0]) / h[0]),
+                r[1] + r[3] * (0.5 - k * dot(q, ax[1]) / h[1]),
             ]
         });
         let px = px.collect();
@@ -94,6 +94,23 @@ pub(super) fn tall_mirror(b: &mut Shell, l: &Lay) {
     }
 }
 
+pub(super) fn sports(b: &mut Shell, l: &Lay) {
+    if l.far {
+        return;
+    }
+    // Skirts between the wheels.
+    let s = &l.s;
+    let (z0, z1) = (s.axle[1] + l.block + 0.02, s.axle[0] - l.block - 0.02);
+    for x in [-1.0, 1.0] {
+        b.cube(
+            [x * (s.half - 0.045), s.floor + 0.012, 0.5 * (z0 + z1)],
+            [0.060, 0.022, 0.5 * (z1 - z0)],
+            0.010,
+            trim("body", PLASTIC),
+        );
+    }
+}
+
 pub(super) fn pickup(b: &mut Shell, l: &Lay) {
     if l.far {
         return;
@@ -102,9 +119,19 @@ pub(super) fn pickup(b: &mut Shell, l: &Lay) {
     let y = l.s.floor + 0.02;
     let (z0, z1) = (l.s.axle[1] + l.block + 0.06, l.s.axle[0] - l.block - 0.06);
     for x in [-0.90, 0.90] {
-        b.cube([x, y, 0.5 * (z0 + z1)], [0.085, 0.028, 0.5 * (z1 - z0)], 0.012, trim("body", PLASTIC));
+        b.cube(
+            [x, y, 0.5 * (z0 + z1)],
+            [0.085, 0.028, 0.5 * (z1 - z0)],
+            0.012,
+            trim("body", PLASTIC),
+        );
     }
-    b.cube([0.0, y, l.s.tail + 0.02], [0.05, 0.035, 0.12], 0.012, trim("body", BLACK));
+    b.cube(
+        [0.0, y, l.s.tail + 0.02],
+        [0.05, 0.035, 0.12],
+        0.0,
+        trim("body", BLACK),
+    );
     // Ribs along the floor of the bed, and a handle on the flap.
     let s = &l.s;
     let floor = l.arch_y + l.arch_r + 0.03;
@@ -123,19 +150,19 @@ pub(super) fn pickup(b: &mut Shell, l: &Lay) {
     b.cube(
         [0.0, y, s.tail + 0.062],
         [0.13, 0.026, 0.016],
-        0.006,
+        0.0,
         trim("handles", BLACK),
     );
 }
 
 pub(super) fn van(b: &mut Shell, l: &Lay) {
     let s = &l.s;
-    let n = l.n(5, 3);
-    // The rear doors meet in a bar between their windows.
-    let rings: Vec<Vec<P3>> = (0..n)
-        .map(|i| {
-            let t = lerp(0.02, 0.885, i as f32 / (n - 1) as f32);
-            let z = lerp(s.belt_z[0], s.roof_z[0], t) - 0.26 * t * (1.0 - t);
+    // The rear doors meet in a bar between their windows, which bend where
+    // it does (see `cabin`).
+    let rings: Vec<Vec<P3>> = [(0.02, 0.0), (0.48, 0.026), (0.90, 0.0)]
+        .into_iter()
+        .map(|(t, out)| {
+            let z = lerp(s.belt_z[0], s.roof_z[0], t) - 0.26 * t * (1.0 - t) - out;
             let y = l.at_cabin(t);
             [[0.03, 0.03], [0.03, -0.006], [-0.03, -0.006], [-0.03, 0.03]]
                 .iter()
@@ -174,7 +201,7 @@ pub(super) fn van(b: &mut Shell, l: &Lay) {
         b.cube(
             [s.half - 0.10, y, s.tail + 0.045],
             [0.030, 0.035, 0.030],
-            0.008,
+            0.0,
             paint("body", FLAT),
         );
     }
@@ -286,13 +313,13 @@ pub(super) fn truck(b: &mut Shell, l: &Lay) {
     let (k, t) = (0.045, 0.012);
     let (v0, f0) = (b.pos.len(), b.faces.len());
     for y in [y0 + k - t, y1 - k + t] {
-        b.cube([half - k + t, y, cz], [k, k, hz + t], bevel(0.01), rail);
+        b.cube([half - k + t, y, cz], [k, k, hz + t], 0.0, rail);
     }
     for z in [z0 + k - t, z1 - k + t] {
         b.cube(
             [half - k + t, cy, z],
-            [k, hy - 2.0 * k + 0.02, k],
-            bevel(0.01),
+            [k + 0.002, hy - 2.0 * k + 0.02, k + 0.002],
+            0.0,
             rail,
         );
     }
@@ -563,10 +590,10 @@ pub(super) fn tractor(b: &mut Shell, l: &Lay) {
     // The cab's floor and roof.
     b.cube([0.0, 1.07, -0.42], [0.60, 0.075, 0.86], bevel(0.02), black);
     let (z0, z1) = (s.roof_z[0], s.roof_z[1]);
-    let y = l.roof() + 0.035;
+    let y = l.roof() - 0.045;
     b.cube(
         [0.0, y, 0.5 * (z0 + z1) + 0.02],
-        [0.71, 0.065, 0.5 * (z1 - z0) + 0.13],
+        [0.70, 0.085, 0.5 * (z1 - z0) + 0.10],
         bevel(0.045),
         paint("roof", FLAT),
     );
@@ -619,7 +646,7 @@ pub(super) fn tractor(b: &mut Shell, l: &Lay) {
         // Lamps on the roof.
         panel(
             b,
-            [0.52, y + 0.005, z1 + 0.148],
+            [0.52, y + 0.005, z1 + 0.118],
             AXES,
             [0.085, 0.040, 0.020],
             at::LENS,
@@ -704,7 +731,7 @@ pub(super) fn tractor(b: &mut Shell, l: &Lay) {
         );
     }
     // A beacon.
-    let top = l.top() - 0.02;
+    let top = l.top() - 0.03;
     b.rod(
         &[[-0.52, top, -1.02], [-0.52, top + 0.14, -1.02]],
         0.055,

@@ -253,8 +253,8 @@ fn the_roof_does_not_fold() {
                 bad.push((style, i, q(0)));
             }
         }
-        // (A tractor's cab is short.)
-        assert!(seen > if style == VehicleStyle::Tractor { 5 } else { 10 }, "{p:?}: only {seen} faces checked");
+        // (The far bus has three windows a side, a tractor's cab is short.)
+        assert!(seen > if style == VehicleStyle::Car { 10 } else { 5 }, "{p:?}: only {seen} faces checked");
     }
     assert!(bad.is_empty(), "{} folded faces: {:?}", bad.len(), &bad[..bad.len().min(4)]);
 }

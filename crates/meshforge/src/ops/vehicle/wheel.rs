@@ -109,7 +109,7 @@ pub(super) fn wheel(b: &mut Shell, s: Spec, design: u32, detail: Detail) {
     let n = if detail == Detail::Least {
         8
     } else {
-        step(if s.rim == Rim::Alloy { 26 } else { 24 }, 14, 12)
+        step(if s.rim == Rim::Alloy { 26 } else { 22 }, 14, 12)
     };
     // Tyre: from the outer bead over the tread to the inner bead.
     // Working wheels have taller tyres.
@@ -311,21 +311,19 @@ fn steel(b: &mut Shell, s: Spec, h: f32, n: usize, design: u32, detail: Detail) 
     let face = 0.16 * h;
     stub(b, [0.0; 2], 0.63 * r, [-0.6 * h, face], n / 2 * 2, look);
     let near = detail == Detail::Near;
-    let count = [8, 10, 6][design as usize % 3];
-    if !farm || design % 3 != 0 {
-        for i in 0..count {
-            let (sn, cs) = sincos(TAU * i as f32 / count as f32);
-            let at = [0.47 * r * cs, 0.47 * r * sn];
-            stub(b, at, 0.62 * r / count as f32, [-0.3 * h, face + 0.006 * r], if near { 6 } else { 5 }, dark);
-        }
+    let count = if farm { [0, 5, 4] } else { [6, 8, 5] }[design as usize % 3];
+    for i in 0..count {
+        let (sn, cs) = sincos(TAU * i as f32 / count as f32);
+        let at = [0.47 * r * cs, 0.47 * r * sn];
+        stub(b, at, (0.62 * r / count as f32).min(0.1 * r), [-0.3 * h, face + 0.006 * r], if near { 7 } else { 5 }, dark);
     }
     stub(b, [0.0; 2], 0.20 * r, [-0.1 * h, 0.52 * h], if near { 12 } else { 8 }, look);
     if !near {
         return;
     }
     stub(b, [0.0; 2], 0.115 * r, [-0.2 * h, 0.74 * h], 10, metal("rim", STEEL));
-    for i in 0..8 {
-        let (sn, cs) = sincos(TAU * (i as f32 + 0.5) / 8.0);
+    for i in 0..6 {
+        let (sn, cs) = sincos(TAU * (i as f32 + 0.5) / 6.0);
         stub(b, [0.27 * r * cs, 0.27 * r * sn], 0.024 * r, [0.0, face + 0.05 * r], 4, metal("rim", STEEL));
     }
     if !farm {

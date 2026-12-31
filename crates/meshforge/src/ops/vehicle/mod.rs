@@ -238,6 +238,7 @@ pub fn vehicle(p: &VehicleParams) -> Result<Vec<VehicleObject>, ShapeError> {
     }
     match l.s.build {
         Build::Car => {}
+        Build::Sports => extra::sports(&mut b, &l),
         Build::Van => extra::van(&mut b, &l),
         Build::Pickup => extra::pickup(&mut b, &l),
         Build::Bus => extra::bus(&mut b, &l),

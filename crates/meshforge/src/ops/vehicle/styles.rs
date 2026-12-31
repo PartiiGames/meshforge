@@ -159,6 +159,7 @@ pub(super) fn car() -> Style {
         dark: [0.052; 3],
         rear: Rear::Lid,
         slab: 0.0,
+        foot: -0.16,
         mirror: 1.0,
         grain: 1.0,
     }
@@ -167,6 +168,8 @@ pub(super) fn car() -> Style {
 /// Long bonnet, low roof far back, wide wheels.
 pub(super) fn sports() -> Style {
     Style {
+        build: Build::Sports,
+        grain: 0.9,
         length: 4.4,
         half: 0.96,
         height: 1.18,
@@ -220,6 +223,8 @@ pub(super) fn sports() -> Style {
         map: [0.98, 0.90],
         dark: [0.060, 0.052, 0.085],
         mouth: true,
+        foot: -0.36,
+        mirror: 0.85,
         ..car()
     }
 }
@@ -262,23 +267,22 @@ pub(super) fn pickup() -> Style {
         belt_half: 0.87,
         roof_half: 0.70,
         glass: vec![
-            [0.050, 0.06, 0.80],
-            [0.110, 0.05, 0.875],
-            [0.300, 0.05, 0.885],
+            [0.095, 0.06, 0.80],
+            [0.160, 0.05, 0.880],
             [0.500, 0.05, 0.888],
             [0.545, 0.05, 0.888],
             [0.740, 0.05, 0.885],
             [0.910, 0.05, 0.880],
             [0.950, 0.05, 0.860],
         ],
-        glass_far: vec![0, 3, 4, 7],
-        posts: vec![3],
+        glass_far: vec![0, 2, 3, 6],
+        posts: vec![2],
         upright: 0.5,
         chrome: false,
         doors: vec![1.13, 0.10, -0.83],
         door_y: 0.85,
         map: [1.30, 1.00],
-        map_end: [1.10, 1.22],
+        map_end: [1.16, 1.22],
         dark: [0.29, 0.28, 0.075],
         rear: Rear::Gate,
         mirror: 1.25,
@@ -336,7 +340,7 @@ pub(super) fn van() -> Style {
         door_y: 0.85,
         hatches: vec![[-0.78, 0.36, 0.40, 1.98]],
         map: [2.30, 2.05],
-        map_end: [1.10, 1.18],
+        map_end: [1.27, 1.18],
         dark: [0.30, 0.24, 0.075],
         rear: Rear::Doors,
         mirror: 1.45,
@@ -380,12 +384,12 @@ pub(super) fn bus() -> Style {
         roof_z: [-5.06, 4.96],
         belt_half: 1.205,
         roof_half: 1.165,
-        // Every second post.
-        glass_far: vec![0, 3, 4, 7, 8, 11, 12, 13],
+        // Two posts.
+        glass_far: vec![0, 3, 4, 9, 10, 13],
         glass,
         posts,
         upright: 0.05,
-        seats: 7,
+        seats: 0,
         chrome: false,
         doors: vec![],
         hatches: vec![
@@ -396,7 +400,7 @@ pub(super) fn bus() -> Style {
         ],
         map: [1.36, 1.10],
         map_half: 1.28,
-        map_end: [1.32, 1.34],
+        map_end: [1.36, 1.34],
         dark: [0.24, 0.24, 0.07],
         rear: Rear::Plain,
         grain: 0.3,
@@ -446,7 +450,7 @@ pub(super) fn truck() -> Style {
         door_y: 0.98,
         map: [1.50, 1.12],
         map_half: 1.1,
-        map_end: [1.12, 1.44],
+        map_end: [1.34, 1.44],
         dark: [0.29, 0.08, 0.08],
         rear: Rear::Plain,
         grain: 0.6,
@@ -460,7 +464,7 @@ pub(super) fn tractor() -> Style {
         build: Build::Tractor,
         length: 4.0,
         half: 0.80,
-        height: 2.56,
+        height: 2.60,
         axle: [1.25, -0.92],
         wheel_r: 0.50,
         wheel_w: 0.32,
@@ -491,7 +495,7 @@ pub(super) fn tractor() -> Style {
         chrome: false,
         doors: vec![],
         rear: Rear::Plain,
-        slab: 0.10,
+        slab: 0.045,
         grain: 0.8,
         ..car()
     }

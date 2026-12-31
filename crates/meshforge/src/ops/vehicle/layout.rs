@@ -44,6 +44,7 @@ pub(super) mod at {
 pub(super) enum Build {
     /// Exhausts, reflectors, an aerial.
     Car,
+    Sports,
     /// An open bed.
     Pickup,
     Van,
@@ -151,6 +152,9 @@ pub(super) struct Style {
     pub rear: Rear,
     /// Thickness of a slab on top of the cabin.
     pub slab: f32,
+    /// How far the glass house reaches down into the body, a share of its
+    /// height: deeper where the body's upper edge dips.
+    pub foot: f32,
     /// Size of the door mirrors.
     pub mirror: f32,
     /// Pixels per metre of the plain patches of the atlas, as a factor: a

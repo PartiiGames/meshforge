@@ -155,12 +155,12 @@ fn cols(l: &Lay) -> Cols {
             plan.push([l.width(z), z]);
         }
     };
-    let straight = l.n(2, 1);
+    let straight = 1;
     if z0 > zf {
         run(&mut plan, z0, zf, straight);
     }
     let mut wheel = Vec::new();
-    let (na, nd) = (l.n(8, 4), l.n(5, 2));
+    let (na, nd) = (l.n(8, 4), l.n(5, if l.s.build == Build::Car { 2 } else { 1 }));
     for w in 0..l.s.arches {
         let first = plan.len() - 1;
         for i in 1..=na {

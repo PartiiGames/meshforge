@@ -97,7 +97,7 @@ pub(super) fn parts(b: &mut Shell, l: &Lay, t: &Tub, c: &Cabin) {
     }
     // Exhaust tips and lenses, both sides.
     let (v0, f0) = (b.pos.len(), b.faces.len());
-    if s.build == Build::Car {
+    if matches!(s.build, Build::Car | Build::Sports) {
         // Clear of the bumper above them.
         let end = t.at(t.col_at(0.5, 2.0, true), 2.0).0[2];
         let y = t.at(t.col_at(0.5, 1.0, true), 1.0).0[1] + 0.052;
@@ -156,7 +156,7 @@ pub(super) fn parts(b: &mut Shell, l: &Lay, t: &Tub, c: &Cabin) {
     }
     b.mirror_since(v0, f0);
     wipers(b, c);
-    if s.build != Build::Car {
+    if !matches!(s.build, Build::Car | Build::Sports) {
         return;
     }
     // Aerial: a small fin at the back of the roof.
@@ -310,7 +310,7 @@ pub(super) fn spoiler(b: &mut Shell, l: &Lay) {
     let mut z = 0.17 - l.nose();
     let mut w = l.width(z) - 0.20;
     let mut y = l.shoulder.at(z) + 0.17;
-    if !matches!(l.s.build, Build::Car | Build::Pickup) {
+    if !matches!(l.s.build, Build::Car | Build::Sports | Build::Pickup) {
         z = l.s.roof_z[0] + 0.16;
         w = l.s.roof_half - 0.04;
         y = l.top() + 0.13;
