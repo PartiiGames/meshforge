@@ -423,7 +423,7 @@ pub(super) fn truck() -> Style {
         post: [0.54, 0.84],
         arches: 1,
         tail: 1.56,
-        blunt: [3.0, 6.0],
+        blunt: [3.0, 4.0],
         bend: [0.32, 0.14],
         rows: BUS,
         tail_cols: [0, 0],

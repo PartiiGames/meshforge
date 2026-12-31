@@ -73,9 +73,9 @@ pub(super) fn parts(b: &mut Shell, l: &Lay, t: &Tub, c: &Cabin) {
         let n = norm([0.0, n[1] * 0.4, n[2]]);
         let up = cross(n, X);
         let up = if up[1] < 0.0 { [-up[0], -up[1], -up[2]] } else { up };
-        // In a sunk mouth it reaches back to the grille.
-        let deep = if s.mouth && !rear { 0.035 } else { 0.012 };
-        let at0 = add([0.0, p[1], p[2]], n, 0.016 - deep);
+        // In a sunk mouth it sits on the grille.
+        let (out, deep) = if s.mouth && !rear { (-0.037, 0.022) } else { (0.004, 0.012) };
+        let at0 = add([0.0, p[1], p[2]], n, out);
         let f0 = b.faces.len();
         b.block(at0, [X, up, n], [0.25, 0.056, deep], if l.far { 0.0 } else { 0.004 }, plate);
         // The whole picture on the front, its border on the edges.

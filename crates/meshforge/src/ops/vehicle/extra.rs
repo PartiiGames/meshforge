@@ -100,8 +100,8 @@ pub(super) fn sports(b: &mut Shell, l: &Lay) {
     let (z0, z1) = (s.axle[1] + l.block + 0.02, s.axle[0] - l.block - 0.02);
     for x in [-1.0, 1.0] {
         b.cube(
-            [x * (s.half - 0.045), s.floor + 0.012, 0.5 * (z0 + z1)],
-            [0.060, 0.022, 0.5 * (z1 - z0)],
+            [x * (s.half - 0.060), s.floor + 0.012, 0.5 * (z0 + z1)],
+            [0.045, 0.022, 0.5 * (z1 - z0)],
             if l.far { 0.0 } else { 0.010 },
             trim("body", PLASTIC),
         );
