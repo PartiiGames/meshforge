@@ -216,7 +216,7 @@ pub(super) fn wheel(b: &mut Shell, s: Spec, design: u32, detail: Detail) {
     let wall = match (far_away, s.pale) {
         (false, _) => BLACK,
         (true, false) => [0.11, 0.115, 0.125],
-        (true, true) => [0.16, 0.165, 0.175],
+        (true, true) => [0.33, 0.335, 0.35],
     };
     plate(b, 0.73 * r, -0.6 * h, back, step(14, 8, 6), trim("rim", wall));
     if near {
@@ -309,9 +309,21 @@ fn steel(b: &mut Shell, s: Spec, h: f32, n: usize, design: u32, detail: Detail) 
     let dark = trim("rim", BLACK);
     let far_away = matches!(detail, Detail::Far | Detail::Least);
     if far_away {
-        let (n, wide, k) = if farm { (14, 0.735, 1.0) } else { (8, 0.73, 0.9) };
-        stub(b, [0.0; 2], wide * r, [-0.6 * h, if farm { 0.84 * h } else { 0.45 * h }], n, metal("rim", color.map(|c| k * c)));
-        stub(b, [0.0; 2], 0.22 * r, [0.0, if farm { h } else { 0.66 * h }], 5, look);
+        if farm {
+            // A dish in one piece: its slope catches the light as up close.
+            let ring = |rad: f32, x: f32| -> Vec<P3> {
+                (0..12)
+                    .map(|i| {
+                        let (sn, cs) = sincos(TAU * i as f32 / 12.0);
+                        [x, rad * r * cs, rad * r * sn]
+                    })
+                    .collect()
+            };
+            b.loft(&[ring(0.735, -0.6 * h), ring(0.735, 0.86 * h), ring(0.56, 0.12 * h)], look);
+            return;
+        }
+        stub(b, [0.0; 2], 0.73 * r, [-0.6 * h, 0.45 * h], 8, metal("rim", color.map(|c| 0.9 * c)));
+        stub(b, [0.0; 2], 0.22 * r, [0.0, 0.66 * h], 5, look);
         return;
     }
     let lip = 0.735 * r;
