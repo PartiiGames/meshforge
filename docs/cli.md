@@ -201,21 +201,29 @@ object names, face and vertex ids, selections and the undo/redo history.
 check a whole build in one call, `{"op":"query","objects":"*","include":["volume","closed"]}`
 returns a row per object (see "query" in `docs/command-api.md`).
 
-**Calls at the same time.** A call reads the file, works, and replaces it. If
-another call has saved or removed the file in between, it does not: it ends
-with exit code 1, code `session_changed` and `"session_saved":false`, and the
-file keeps what the other call saved. Run it again; it then starts from the
-file as it is now. (meshforge 0.8.0 and older replaced the file and so
-dropped the other call's commands.) A room that many callers edit should still
-send one call per file at a time, or some of them have to be repeated. A
-call that only looks (`query`, `-o`) is not refused and refuses nobody. On
-Linux and macOS two calls that save at the same moment wait for each other: a
-lock on the file (`flock`) that the system releases when a call ends, however it ends,
-and that is waited for at most two seconds or so. On Windows, and on a network
-drive without such locks, calls that save at the very same moment can still
-overwrite each other: nothing holds the file between the last look at it and
-the rename. There the one call at a time is a must. An
-older meshforge or another program does not take part in this at all.
+**Calls at the same time.** Calls that will change a file take turns, from
+reading it to replacing it: each starts from what the one before saved. A
+call waits up to 10 seconds for its turn, long enough for a queue of ordinary
+calls, which take milliseconds. Then it goes on without: a long call (a cloth
+simulation) does not hold others up for longer. So that nothing is lost then, a call
+replaces the file only if it still is the one it read. Otherwise it
+ends with exit code 1, code `session_changed` and `"session_saved":false`,
+and the file keeps what the others saved; run it again. That happens to a call that
+takes longer than 10 seconds while others change the file, and to all but one of
+several that make the same new file at once. (meshforge 0.8.0 and older
+replaced the file whatever had become of it, and so dropped the other
+calls' commands.) Calls that only look (`query`, `-o`, `--dry-run`,
+`info`, `preview`) do not wait and hold nobody up.
+
+The turns are locks that the system releases when a call ends, however it
+ends (`flock` on the file and, for the moment of saving, on its folder), on Linux
+and macOS. On Windows they
+are two empty files beside the session, `crate.mfs.turn` and `crate.mfs.saving`, which
+the system removes with the call; that is tested with Wine, not on Windows
+itself. On a network drive without locks only the check is left, and two
+calls that save at the very same moment can still overwrite each other: send
+one call per file at a time there. An older meshforge or another program does
+not take part in any of this.
 
 **A copy for older versions.** The first change to a file of 0.7.1 or older
 raises its format (below), and those versions cannot open it any more. So that call

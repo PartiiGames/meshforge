@@ -7,7 +7,7 @@ use crate::error::{
 use crate::hints::{self, HintCtx};
 use crate::load;
 use crate::render;
-use crate::session_file::SessionFile;
+use crate::session_file::{self, SessionFile};
 use crate::{b64, Out};
 use meshforge::command::hints::HintEnv;
 use meshforge::command::{Command, Session};
@@ -398,7 +398,14 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
 
     let (mut sfile, mut session) = match &a.session {
         Some(p) => {
-            let (f, s) = SessionFile::open(p)?;
+            // Only a call that will change the file waits for its turn.
+            let limits = a.max_faces.is_some() || a.max_total_faces.is_some();
+            let logs = !a.inputs.is_empty() || cmds.iter().any(session_file::is_logged);
+            let (f, s) = if !a.dry_run && (limits || logs) {
+                SessionFile::open_to_write(p)?
+            } else {
+                SessionFile::open(p)?
+            };
             (Some(f), s)
         }
         None => (None, Session::new()),

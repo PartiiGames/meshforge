@@ -30,7 +30,8 @@
 //!
 //! [`SessionFile::save`] replaces only the file that was opened: if another
 //! call has saved it since, this one ends with `session_changed` instead of
-//! dropping the other's commands. The first save in a later format keeps the
+//! dropping the other's commands. So that this is rare, calls that will write
+//! take turns ([`turns`]) from opening the file to saving it. The first save in a later format keeps the
 //! old file as `FILE.v1.bak`, for the versions that cannot read the new one.
 
 use crate::error::{read_file, CliError, CliResult};
@@ -56,6 +57,8 @@ const READ_ONLY: &[&str] = &[
 
 pub struct SessionFile {
     pub path: String,
+    /// Keeps other calls that will write waiting until this one is done.
+    _turn: Option<turns::Lock>,
     /// What the file was when opened; none: a new session, which is only
     /// written once it has something in it.
     opened: Option<Opened>,
@@ -178,8 +181,18 @@ fn default_uv_quality() -> &'static str {
 impl SessionFile {
     /// Opens `path` (a missing file is a new, empty session) and replays it.
     pub fn open(path: &str) -> CliResult<(SessionFile, Session)> {
+        Self::open_as(path, None)
+    }
+
+    /// The same for a call that is going to save it: it waits for its turn.
+    pub fn open_to_write(path: &str) -> CliResult<(SessionFile, Session)> {
+        Self::open_as(path, turns::to_write(path))
+    }
+
+    fn open_as(path: &str, turn: Option<turns::Lock>) -> CliResult<(SessionFile, Session)> {
         let mut sf = SessionFile {
             path: path.to_string(),
+            _turn: turn,
             opened: None,
             log: Vec::new(),
             log_060: 0,
@@ -330,6 +343,7 @@ impl SessionFile {
             CliError::io(format!("cannot write session '{path}': {e}"))
                 .hint("check that the directory is writable")
         };
+        let _alone = turns::to_save(path);
         let Some(was) = &self.opened else {
             // A second name for a file is refused where there is one.
             match fs::hard_link(tmp, path) {
@@ -344,7 +358,6 @@ impl SessionFile {
             ErrorKind::NotFound => self.changed(),
             _ => cannot(e),
         })?;
-        lock(&now);
         let id = identity(&now.metadata().map_err(cannot)?);
         let mut bytes = Vec::new();
         now.read_to_end(&mut bytes).map_err(cannot)?;
@@ -374,36 +387,179 @@ impl SessionFile {
         )
         .hint(
             "run it again: it then starts from the file as it is now. Nothing of this call is in \
-             the session, and files it wrote (-o, exports) lack the other call's changes. Run one \
-             call per session file at a time to avoid this",
+             the session, and files it wrote (-o, exports) lack the other call's changes. It happens \
+             when a call takes longer than others wait for it, or two make a new file at once",
         )
     }
 }
 
-/// Waits until no other meshforge is replacing this file. The system lets go
-/// of the lock when its holder ends, however that happens. If one holds it
-/// for long (a stopped process) or there are no locks here, the save goes on
-/// with its checks alone.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-#[allow(unsafe_code)]
-fn lock(f: &File) {
-    use std::os::fd::AsRawFd;
-    unsafe extern "C" {
-        fn flock(fd: i32, how: i32) -> i32;
+/// Locks between calls on one session file. There are two. A call that will
+/// write holds the first from opening the file to saving it, so that calls at
+/// the same time do their work one after the other. Because a call can take
+/// minutes, others wait for it only so long and then go on; then it is the
+/// check in [`SessionFile::replace`] that decides who may save. The second
+/// is held for that check and the rename alone, so that no two calls are
+/// there at once, whoever waited for what.
+///
+/// The system lets go of a lock when its holder ends, however that happens.
+/// Where there are no locks (a network drive, another system) `None` comes
+/// at once, and the check stands alone.
+mod turns {
+    use std::time::{Duration, Instant};
+
+    /// Calls take some milliseconds, up to a second or so: ten seconds let a
+    /// long queue of those through, and are short beside the time after which
+    /// those who start such calls usually give up on them.
+    const TURN: Duration = Duration::from_secs(10);
+    /// Checking and renaming take milliseconds: this is only ever reached
+    /// when the holder is stopped.
+    const SAVE: Duration = Duration::from_secs(2);
+
+    pub fn to_write(path: &str) -> Option<Lock> {
+        until(TURN, || sys::turn(path))
     }
-    const EXCLUSIVE_NOW: i32 = 2 | 4;
-    for _ in 0..1000 {
-        // SAFETY: takes two numbers; the file is open.
-        if unsafe { flock(f.as_raw_fd(), EXCLUSIVE_NOW) } == 0
-            || std::io::Error::last_os_error().kind() != ErrorKind::WouldBlock
-        {
-            return;
+
+    pub fn to_save(path: &str) -> Option<Lock> {
+        until(SAVE, || sys::save(path))
+    }
+
+    pub use sys::Lock;
+
+    #[cfg_attr(
+        not(any(target_os = "linux", target_os = "macos", windows)),
+        allow(dead_code)
+    )]
+    enum Try {
+        Got(Lock),
+        Held,
+        /// No locks here, or no file.
+        None,
+    }
+
+    fn until(limit: Duration, mut attempt: impl FnMut() -> Try) -> Option<Lock> {
+        let end = Instant::now() + limit;
+        loop {
+            match attempt() {
+                Try::Got(l) => return Some(l),
+                Try::Held if Instant::now() < end => std::thread::sleep(Duration::from_millis(3)),
+                _ => return None,
+            }
         }
-        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+
+    /// `flock` on the session file, and on its folder. No file of our own.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[allow(unsafe_code)]
+    mod sys {
+        use super::Try;
+        use std::fs::{metadata, File};
+        use std::io::{Error, ErrorKind};
+        use std::os::fd::AsRawFd;
+        use std::path::Path;
+
+        pub struct Lock(#[allow(dead_code)] File);
+
+        unsafe extern "C" {
+            fn flock(fd: i32, how: i32) -> i32;
+        }
+        const EXCLUSIVE_NOW: i32 = 2 | 4;
+
+        fn lock(f: File) -> Try {
+            // SAFETY: takes two numbers; the file is open.
+            if unsafe { flock(f.as_raw_fd(), EXCLUSIVE_NOW) } == 0 {
+                Try::Got(Lock(f))
+            } else if Error::last_os_error().kind() == ErrorKind::WouldBlock {
+                Try::Held
+            } else {
+                Try::None
+            }
+        }
+
+        pub(super) fn turn(path: &str) -> Try {
+            let Ok(f) = File::open(path) else {
+                return Try::None;
+            };
+            match lock(f) {
+                // The holder before put another file in its place: that one
+                // is to be locked.
+                Try::Got(Lock(f)) if !same(&f, path) => Try::Held,
+                t => t,
+            }
+        }
+
+        fn same(f: &File, path: &str) -> bool {
+            let id = |m: std::io::Result<_>| m.ok().map(|m| super::super::identity(&m).2);
+            id(f.metadata()) == id(metadata(path))
+        }
+
+        pub(super) fn save(path: &str) -> Try {
+            let dir = Path::new(path).parent();
+            let dir = dir.filter(|d| !d.as_os_str().is_empty());
+            File::open(dir.unwrap_or(Path::new("."))).map_or(Try::None, lock)
+        }
+    }
+
+    /// Two small files beside the session that only one call can have open.
+    /// The system removes them when it closes them.
+    #[cfg(windows)]
+    mod sys {
+        use super::Try;
+        use std::fs::File;
+        use std::os::windows::fs::OpenOptionsExt;
+
+        pub struct Lock(#[allow(dead_code)] File);
+
+        const WRITE_AND_DELETE: u32 = 0x4000_0000 | 0x0001_0000;
+        const DELETE_ON_CLOSE: u32 = 0x0400_0000;
+        const ACCESS_DENIED: i32 = 5;
+        const SHARING_VIOLATION: i32 = 32;
+
+        fn lock(path: String) -> Try {
+            let mut how = File::options();
+            how.write(true)
+                .create(true)
+                .access_mode(WRITE_AND_DELETE)
+                .share_mode(0)
+                .custom_flags(DELETE_ON_CLOSE);
+            for _ in 0..20 {
+                match how.open(&path) {
+                    Ok(f) => return Try::Got(Lock(f)),
+                    Err(e) => match e.raw_os_error() {
+                        Some(SHARING_VIOLATION) => return Try::Held,
+                        // It is being removed, or we may not write here.
+                        Some(ACCESS_DENIED) => {}
+                        _ => return Try::None,
+                    },
+                }
+                std::thread::sleep(std::time::Duration::from_millis(3));
+            }
+            Try::None
+        }
+
+        pub(super) fn turn(path: &str) -> Try {
+            lock(format!("{path}.turn"))
+        }
+
+        pub(super) fn save(path: &str) -> Try {
+            lock(format!("{path}.saving"))
+        }
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    mod sys {
+        use super::Try;
+
+        pub enum Lock {}
+
+        pub(super) fn turn(_: &str) -> Try {
+            Try::None
+        }
+
+        pub(super) fn save(_: &str) -> Try {
+            Try::None
+        }
     }
 }
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn lock(_: &File) {}
 
 /// Keeps `bytes`, the session file at `path` in format `version`, as
 /// `PATH.v1.bak`, or `PATH.v1-2.bak` and so on where another file has that

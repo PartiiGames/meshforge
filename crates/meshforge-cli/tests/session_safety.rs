@@ -64,25 +64,79 @@ fn room(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
     (d, f)
 }
 
+/// Calls that start together, so that some would save at the same moment.
+/// What a call says it saved is in the file, and nothing else. Where the file
+/// is there before, they take turns, and all are saved.
+#[test]
+fn calls_at_the_same_moment_are_saved_or_say_so() {
+    for i in 0..20 {
+        let d = tmpdir(&format!("moment{i}"));
+        let old = i % 2 == 0;
+        if old {
+            assert_eq!(run(&d, "room.mfs", &cube("old"), &[]).0, 0);
+        }
+        let calls = [0, 1, 2, 3].map(|n| {
+            let cmd = cube(&format!("new{n}"));
+            apply(&d, "room.mfs", &cmd, &[]).spawn().unwrap()
+        });
+        let mut saved: Vec<String> = Vec::new();
+        for (n, c) in calls.into_iter().enumerate() {
+            let o = c.wait_with_output().unwrap();
+            let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+            match o.status.code() {
+                Some(0) => saved.push(format!("new{n}")),
+                _ => assert_eq!(v["error"]["code"], "session_changed", "{v}"),
+            }
+        }
+        let mut now = made(&d.join("room.mfs"));
+        now.retain(|n| n != "old");
+        now.sort();
+        assert_eq!(now, saved, "round {i}");
+        // (On Windows the lock is no lock on the file, so new ones have it too.)
+        let all = old || cfg!(windows);
+        assert!(saved.len() == 4 || !all && !saved.is_empty(), "{saved:?}");
+        assert_eq!(names(&d), ["room.mfs"]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod at_once {
     use super::*;
     use std::fs::File;
     use std::io::{ErrorKind, Read};
+    use std::os::fd::AsRawFd;
     use std::os::unix::fs::OpenOptionsExt;
+    use std::process::Child;
     use std::time::{Duration, Instant};
 
-    /// The end of a pipe that a call writes its GLB to. The call has opened
-    /// its session when the first bytes come, and saves it only once the
-    /// rest is read, as a pipe holds less than the GLB.
-    struct Pipe(File, usize);
+    /// How long a call waits for its turn, and for the moment to save.
+    const TURN: Duration = Duration::from_secs(10);
+    const SAVE: Duration = Duration::from_secs(2);
 
-    impl Pipe {
-        fn new(path: &Path) -> Pipe {
-            assert!(Command::new("mkfifo").arg(path).status().unwrap().success());
+    /// A call that works for as long as we like: it writes its GLB to a pipe.
+    /// It has opened its session when the first bytes come, and saves it only
+    /// once the rest is read, as a pipe holds less than the GLB.
+    struct Slow {
+        call: Child,
+        pipe: File,
+        bytes: usize,
+    }
+
+    impl Slow {
+        fn start(d: &Path, f: &str, cmds: &Value) -> Slow {
+            let path = d.join("out.glb");
+            let made = Command::new("mkfifo").arg(&path).status().unwrap();
+            assert!(made.success());
             let now = if cfg!(target_os = "linux") { 0o4000 } else { 4 }; // O_NONBLOCK
             let mut o = File::options();
-            Pipe(o.read(true).custom_flags(now).open(path).unwrap(), 0)
+            let pipe = o.read(true).custom_flags(now).open(&path).unwrap();
+            let call = apply(d, f, cmds, &["-o", "out.glb"]).spawn().unwrap();
+            let bytes = 0;
+            let mut s = Slow { call, pipe, bytes };
+            s.read(false);
+            std::fs::remove_file(path).unwrap();
+            s
         }
 
         /// Reads until something came, or (`all`) to the end.
@@ -91,10 +145,10 @@ mod at_once {
             let mut b = vec![0; 1 << 16];
             loop {
                 assert!(Instant::now() < end, "the call does not go on");
-                match self.0.read(&mut b[..if all { 1 << 16 } else { 1 }]) {
+                match self.pipe.read(&mut b[..if all { 1 << 16 } else { 1 }]) {
                     Ok(0) if all => return,
                     Ok(n) if n > 0 => {
-                        self.1 += n;
+                        self.bytes += n;
                         if !all {
                             return;
                         }
@@ -104,21 +158,17 @@ mod at_once {
                 }
             }
         }
+
+        fn end(mut self) -> (i32, Value) {
+            self.read(true);
+            // (More than a pipe holds: it was still at work.)
+            assert!(self.bytes > 200_000, "{} bytes", self.bytes);
+            ended(self.call)
+        }
     }
 
-    /// Starts `first` on the session, runs `second` while it works, and lets
-    /// it end. The reply of the first.
-    fn overlap(d: &Path, f: &str, first: &Value, second: &Value) -> (i32, Value) {
-        let out = d.join("out.glb");
-        let mut pipe = Pipe::new(&out);
-        let call = apply(d, f, first, &["-o", "out.glb"]).spawn().unwrap();
-        pipe.read(false);
-        assert_eq!(run(d, f, second, &[]).0, 0);
-        pipe.read(true);
-        // (More than a pipe holds: it was still at work.)
-        assert!(pipe.1 > 200_000, "{} bytes", pipe.1);
-        let o = call.wait_with_output().unwrap();
-        std::fs::remove_file(out).unwrap();
+    fn ended(c: Child) -> (i32, Value) {
+        let o = c.wait_with_output().unwrap();
         let v = serde_json::from_slice(&o.stdout).unwrap_or(Value::Null);
         (o.status.code().unwrap_or(-1), v)
     }
@@ -127,106 +177,135 @@ mod at_once {
         json!({"op": "create_primitive", "kind": "uv_sphere", "name": name, "segments": 128, "rings": 64})
     }
 
-    /// In half of the rounds the file is there before, in the others both
-    /// calls would make it.
+    /// Two calls that change one file: the second waits for the first.
     #[test]
     fn two_calls_that_overlap_lose_nothing() {
         for i in 0..20 {
             let d = tmpdir(&format!("overlap{i}"));
-            let f = d.join("room.mfs");
-            if i % 2 == 0 {
-                assert_eq!(run(&d, "room.mfs", &cube("old"), &[]).0, 0);
+            assert_eq!(run(&d, "room.mfs", &cube("old"), &[]).0, 0);
+            let first = Slow::start(&d, "room.mfs", &ball("first"));
+            let mut second = apply(&d, "room.mfs", &cube("second"), &[]).spawn().unwrap();
+            // Time enough to save, if it did not wait.
+            let end = Instant::now() + Duration::from_millis(200);
+            while Instant::now() < end && second.try_wait().unwrap().is_none() {
+                std::thread::sleep(Duration::from_millis(5));
             }
-            let (code, r) = overlap(&d, "room.mfs", &ball("first"), &cube("second"));
-            let now = made(&f);
+            let waits = second.try_wait().unwrap().is_none();
+            let (a, b) = (first.end(), ended(second));
+            assert_eq!((a.0, b.0), (0, 0), "{} {}", a.1, b.1);
+            let now = made(&d.join("room.mfs"));
             assert!(
                 now.contains(&"second".to_string()),
                 "round {i}: the second call saved `second`, and it is lost: {now:?}"
             );
-            assert_eq!((code, &r["session_saved"]), (1, &json!(false)), "{r}");
-            assert_eq!(r["error"]["code"], "session_changed", "{r}");
-            assert!(r["error"]["hint"]
-                .as_str()
-                .unwrap()
-                .contains("run it again"));
-            assert!(!now.contains(&"first".to_string()), "{now:?}");
-            assert_eq!(run(&d, "room.mfs", &ball("first"), &[]).0, 0);
-            let all: &[&str] = if i % 2 == 0 {
-                &["old", "second", "first"]
-            } else {
-                &["second", "first"]
-            };
-            assert_eq!(made(&f), all);
+            assert_eq!(now, ["old", "first", "second"]);
+            assert!(waits, "round {i}");
             assert_eq!(names(&d), ["room.mfs"]);
             let _ = std::fs::remove_dir_all(&d);
         }
     }
 
-    /// A call that only looks does not stand in the way of another, and
-    /// drops nothing either.
+    /// Of two calls that make the same new file, the later one says that it
+    /// saved nothing.
     #[test]
-    fn a_query_at_the_same_time_changes_nothing() {
+    fn a_new_file_is_made_once() {
+        for i in 0..20 {
+            let d = tmpdir(&format!("new{i}"));
+            let first = Slow::start(&d, "room.mfs", &ball("first"));
+            assert_eq!(run(&d, "room.mfs", &cube("second"), &[]).0, 0);
+            let (code, r) = first.end();
+            assert_eq!(made(&d.join("room.mfs")), ["second"]);
+            assert_eq!((code, &r["session_saved"]), (1, &json!(false)), "{r}");
+            assert_eq!(r["error"]["code"], "session_changed", "{r}");
+            let hint = r["error"]["hint"].as_str().unwrap();
+            assert!(hint.contains("run it again"));
+            assert_eq!(run(&d, "room.mfs", &ball("first"), &[]).0, 0);
+            assert_eq!(made(&d.join("room.mfs")), ["second", "first"]);
+            assert_eq!(names(&d), ["room.mfs"]);
+            let _ = std::fs::remove_dir_all(&d);
+        }
+    }
+
+    /// A call that takes longer than others wait: they go on, and it is the
+    /// long one that says it saved nothing. Four of them give up at the same
+    /// moment and still lose nothing.
+    #[test]
+    fn a_long_call_holds_others_up_for_so_long_and_no_longer() {
+        let d = tmpdir("long");
+        assert_eq!(run(&d, "room.mfs", &cube("old"), &[]).0, 0);
+        let long = Slow::start(&d, "room.mfs", &ball("long"));
+        let t = Instant::now();
+        let calls = [0, 1, 2, 3].map(|n| {
+            let cmd = cube(&format!("new{n}"));
+            apply(&d, "room.mfs", &cmd, &[]).spawn().unwrap()
+        });
+        let mut want = vec!["old".to_string()];
+        for (n, c) in calls.into_iter().enumerate() {
+            let (code, r) = ended(c);
+            if code == 0 {
+                want.push(format!("new{n}"));
+            } else {
+                assert_eq!(r["error"]["code"], "session_changed", "{r}");
+            }
+        }
+        assert!(
+            t.elapsed() > TURN && t.elapsed() < 3 * TURN,
+            "{:?}",
+            t.elapsed()
+        );
+        assert!(want.len() > 1);
+        assert_eq!(long.end().1["error"]["code"], "session_changed");
+        let mut now = made(&d.join("room.mfs"));
+        now[1..].sort();
+        assert_eq!(now, want);
+        assert_eq!(names(&d), ["room.mfs"]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Calls that only look neither wait nor hold up others, and drop nothing.
+    #[test]
+    fn calls_that_only_look_do_not_wait() {
         let d = tmpdir("look");
         assert_eq!(run(&d, "room.mfs", &ball("old"), &[]).0, 0);
         let look = json!({"op": "query"});
-        let r = overlap(&d, "room.mfs", &look, &cube("second"));
+        let looks = Slow::start(&d, "room.mfs", &look);
+        let t = Instant::now();
+        assert_eq!(run(&d, "room.mfs", &cube("second"), &[]).0, 0);
+        assert!(t.elapsed() < TURN);
+        let r = looks.end();
         assert_eq!(made(&d.join("room.mfs")), ["old", "second"]);
         assert_eq!(r.0, 0, "{}", r.1);
-        let r = overlap(&d, "room.mfs", &cube("first"), &look);
-        assert_eq!(r.0, 0, "{}", r.1);
+        let writes = Slow::start(&d, "room.mfs", &cube("first"));
+        let t = Instant::now();
+        assert_eq!(run(&d, "room.mfs", &look, &[]).0, 0);
+        assert_eq!(run(&d, "room.mfs", &cube("x"), &["--dry-run"]).0, 0);
+        session_files::run(&d, &["info", "room.mfs"]).unwrap();
+        assert!(t.elapsed() < TURN);
+        assert_eq!(writes.end().0, 0);
         assert_eq!(made(&d.join("room.mfs")), ["old", "second", "first"]);
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    /// Calls that start together, so that some save at the same moment: what
-    /// a call says it saved is in the file, and nothing else.
+    /// A lock whose holder is stopped does not keep others from saving.
     #[test]
-    fn calls_at_the_same_moment_are_saved_or_say_so() {
-        for i in 0..20 {
-            let d = tmpdir(&format!("moment{i}"));
-            if i % 2 == 0 {
-                assert_eq!(run(&d, "room.mfs", &cube("old"), &[]).0, 0);
-            }
-            let calls = [0, 1, 2, 3].map(|n| {
-                let cmd = cube(&format!("new{n}"));
-                apply(&d, "room.mfs", &cmd, &[]).spawn().unwrap()
-            });
-            let mut saved: Vec<String> = Vec::new();
-            for (n, c) in calls.into_iter().enumerate() {
-                let o = c.wait_with_output().unwrap();
-                let v: Value = serde_json::from_slice(&o.stdout).unwrap();
-                match o.status.code() {
-                    Some(0) => saved.push(format!("new{n}")),
-                    _ => assert_eq!(v["error"]["code"], "session_changed", "{v}"),
-                }
-            }
-            assert!(!saved.is_empty());
-            let mut now = made(&d.join("room.mfs"));
-            now.retain(|n| n != "old");
-            now.sort();
-            assert_eq!(now, saved, "round {i}");
-            assert_eq!(names(&d), ["room.mfs"]);
-            let _ = std::fs::remove_dir_all(&d);
-        }
-    }
-
-    /// A call that is stopped (or a program that never lets go) while it
-    /// holds the file does not keep others from saving.
-    #[test]
+    #[allow(unsafe_code)]
     fn a_lock_that_stays_blocks_nobody() {
-        use std::os::fd::AsRawFd;
         unsafe extern "C" {
             fn flock(fd: i32, how: i32) -> i32;
         }
         let d = tmpdir("held");
         assert_eq!(run(&d, "room.mfs", &cube("old"), &[]).0, 0);
-        let held = File::open(d.join("room.mfs")).unwrap();
-        // SAFETY: takes two numbers; the file is open.
-        assert_eq!(unsafe { flock(held.as_raw_fd(), 2) }, 0);
-        let t = Instant::now();
-        assert_eq!(run(&d, "room.mfs", &cube("new"), &[]).0, 0);
-        assert!(t.elapsed() > Duration::from_secs(1), "it did not wait");
-        assert_eq!(made(&d.join("room.mfs")), ["old", "new"]);
+        // Of the folder: for the moment to save. Of the file: for a turn.
+        for (path, name, wait) in [(&d, "a", SAVE), (&d.join("room.mfs"), "b", TURN)] {
+            let held = File::open(path).unwrap();
+            // SAFETY: takes two numbers; the file is open.
+            assert_eq!(unsafe { flock(held.as_raw_fd(), 2) }, 0);
+            let t = Instant::now();
+            assert_eq!(run(&d, "room.mfs", &cube(name), &[]).0, 0);
+            let t = t.elapsed();
+            assert!(t >= wait && t < 3 * wait, "{name}: {t:?}");
+        }
+        assert_eq!(made(&d.join("room.mfs")), ["old", "a", "b"]);
         let _ = std::fs::remove_dir_all(&d);
     }
 }

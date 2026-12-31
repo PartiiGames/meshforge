@@ -26,10 +26,10 @@ For game code written against rc.1, the short upgrade guide is
 ### Fixed
 
 - Two `apply` calls on one session file at the same time: the one that saved
-  last dropped what the other had saved, without a word. It now ends with the
-  error `session_changed` and saves nothing; run it again. On Windows
-  calls that save at the very same moment can still do it (docs/cli.md,
-  "Session files").
+  last dropped what the other had saved, without a word. Now they take turns.
+  A call waits up to 10 seconds for its turn, and one that finds the file
+  changed after all ends with the error `session_changed` and saves nothing
+  (docs/cli.md, "Session files").
 
 ### Changed
 
