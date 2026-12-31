@@ -870,7 +870,7 @@ pub fn run_only(
         } else {
             let folded: Vec<usize> = (0..reversed.len()).filter(|&f| reversed[f]).collect();
             let what = format!("{what} (reversed triangles in {folded:?})");
-            joined(&before, &m, &r, (&pts, shut), thr, &mut seen, &what);
+            joined(&before, &m, &r, (&pts[..], shut), thr, &mut seen, &what);
             seen.joined += 1;
             if flat {
                 // Over a flat rectangle the way from point to point is
@@ -1930,12 +1930,12 @@ fn shares(all: impl Iterator<Item = (Option<bool>, f64)>) -> [f64; 2] {
 /// The same of a part of a face, as large as it looks along `w`: some 400
 /// places, not those the knife asks.
 fn shown(tris: &[[P3; 3]], w: P3, sight: &dyn Fn(P3) -> Option<bool>) -> [f64; 2] {
-    shares(places(tris, w, 400.0).map(|(p, own)| (sight(p), own)))
+    shares(spread(tris, w, 400.0).map(|(p, own)| (sight(p), own)))
 }
 
 /// Some `many` places spread evenly over triangles as they look along `w`,
 /// each with how large what it stands for looks.
-fn places(tris: &[[P3; 3]], w: P3, many: f64) -> impl Iterator<Item = (P3, f64)> + '_ {
+fn spread(tris: &[[P3; 3]], w: P3, many: f64) -> impl Iterator<Item = (P3, f64)> + '_ {
     let size = move |c: &[P3; 3]| dot(newell(c), w).abs();
     let all: f64 = tris.iter().map(size).sum();
     tris.iter().flat_map(move |c| {
@@ -2613,7 +2613,7 @@ fn sides(
                     let q = drawn.at(p);
                     drawn.off(q) > far && drawn.holds(q) != found[1]
                 };
-                let both = || places(&tris[f.index()], w, 20_000.0).any(|x| out(x.0));
+                let both = || spread(&tris[f.index()], w, 20_000.0).any(|x| out(x.0));
                 if !said && sure[0] >= MOST && both() {
                     seen.shared[3] += 1;
                 } else if sure.iter().all(|&x| x < MOST) {
