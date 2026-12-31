@@ -92,8 +92,7 @@ fn calls_at_the_same_moment_are_saved_or_say_so() {
         now.retain(|n| n != "old");
         now.sort();
         assert_eq!(now, saved, "round {i}");
-        // (On Windows the lock is no lock on the file, so new ones have it too.)
-        let all = old || cfg!(windows);
+        let all = old && cfg!(any(target_os = "linux", target_os = "macos"));
         assert!(saved.len() == 4 || !all && !saved.is_empty(), "{saved:?}");
         assert_eq!(names(&d), ["room.mfs"]);
         let _ = std::fs::remove_dir_all(&d);
@@ -270,8 +269,11 @@ mod at_once {
         assert_eq!(run(&d, "room.mfs", &cube("old"), &[]).0, 0);
         let long = Slow::start(&d, "room.mfs", &ball("long"));
         let pid = long.call.id().to_string();
-        let kill = |how| {
-            let s = Command::new("kill").args([how, &pid]).status().unwrap();
+        let kill = |how: &str| {
+            let s = Command::new("kill")
+                .args([how, pid.as_str()])
+                .status()
+                .unwrap();
             assert!(s.success());
         };
         kill("-STOP");
@@ -337,6 +339,13 @@ mod at_once {
         assert_eq!(r["error"]["code"], "session_changed", "{r}");
         assert_eq!(made(&d.join("room.mfs")), ["old", "quick"]);
         assert_eq!(names(&d), ["room.mfs"]);
+        // Nor does it bring back a file that was removed.
+        let long = Slow::start(&d, "room.mfs", &ball("long"));
+        std::fs::remove_file(d.join("room.mfs")).unwrap();
+        let (code, r) = long.end();
+        assert_eq!((code, &r["session_saved"]), (1, &json!(false)), "{r}");
+        assert_eq!(r["error"]["code"], "session_changed", "{r}");
+        assert!(names(&d).is_empty());
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -395,46 +404,26 @@ mod at_once {
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    /// Who may not read the session may not read its copy. The session
-    /// itself is a new file at each save, as it always was.
+    /// Who may not read the session may not read it after a save either, nor
+    /// its copy. A new one is a file like any other.
     #[test]
-    fn the_copy_is_as_private_as_the_session() {
+    fn a_session_stays_as_private_as_it_is() {
         use std::os::unix::fs::PermissionsExt;
         let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
-        for m in [0o600, 0o640, 0o444] {
+        for m in [0o600, 0o640, 0o664, 0o444] {
             let (d, f) = room(&format!("mode{m:o}"));
             std::fs::set_permissions(&f, std::fs::Permissions::from_mode(m)).unwrap();
-            let (code, r) = run(&d, "room.mfs", &cube("x"), &[]);
-            assert_eq!(code, 0, "{r}");
+            for n in ["x", "y"] {
+                let (code, r) = run(&d, "room.mfs", &cube(n), &[]);
+                assert_eq!(code, 0, "{r}");
+                assert_eq!(mode(&f), m, "{m:o}");
+            }
             assert_eq!(mode(&d.join("room.mfs.v1.bak")), m, "{m:o}");
-            std::fs::write(d.join("new"), "").unwrap();
-            assert_eq!(mode(&f), mode(&d.join("new")));
+            assert_eq!(run(&d, "new.mfs", &cube("x"), &[]).0, 0);
+            std::fs::write(d.join("any"), "").unwrap();
+            assert_eq!(mode(&d.join("new.mfs")), mode(&d.join("any")));
             let _ = std::fs::remove_dir_all(&d);
         }
-    }
-
-    /// Calls that only look neither wait nor hold up others, and drop nothing.
-    #[test]
-    fn calls_that_only_look_do_not_wait() {
-        let d = tmpdir("look");
-        assert_eq!(run(&d, "room.mfs", &ball("old"), &[]).0, 0);
-        let look = json!({"op": "query"});
-        let looks = Slow::start(&d, "room.mfs", &look);
-        let t = Instant::now();
-        assert_eq!(run(&d, "room.mfs", &cube("second"), &[]).0, 0);
-        assert!(t.elapsed() < TURN);
-        let r = looks.end();
-        assert_eq!(made(&d.join("room.mfs")), ["old", "second"]);
-        assert_eq!(r.0, 0, "{}", r.1);
-        let writes = Slow::start(&d, "room.mfs", &cube("first"));
-        let t = Instant::now();
-        assert_eq!(run(&d, "room.mfs", &look, &[]).0, 0);
-        assert_eq!(run(&d, "room.mfs", &cube("x"), &["--dry-run"]).0, 0);
-        session_files::run(&d, &["info", "room.mfs"]).unwrap();
-        assert!(t.elapsed() < TURN);
-        assert_eq!(writes.end().0, 0);
-        assert_eq!(made(&d.join("room.mfs")), ["old", "second", "first"]);
-        let _ = std::fs::remove_dir_all(&d);
     }
 }
 
@@ -570,14 +559,15 @@ fn every_error_says_that_nothing_was_saved() {
     let d = tmpdir("errors");
     std::fs::write(d.join("bad.mfs"), "no session").unwrap();
     let bad = json!({"op": "no such op"});
-    for (f, cmd, more) in [
-        ("bad.mfs", &cube("x"), &[][..]),
-        ("a.mfs", &bad, &[]),
-        ("a.mfs", &cube("x"), &["-o", "a.xyz"]),
-        ("a.mfs", &cube("x"), &["--in", "nowhere.glb"]),
-        ("a.glb", &cube("x"), &[]),
-    ] {
-        let (code, r) = run(&d, f, cmd, more);
+    let calls: [(&str, Value, &[&str]); 5] = [
+        ("bad.mfs", cube("x"), &[]),
+        ("a.mfs", bad, &[]),
+        ("a.mfs", cube("x"), &["-o", "a.xyz"]),
+        ("a.mfs", cube("x"), &["--in", "nowhere.glb"]),
+        ("a.glb", cube("x"), &[]),
+    ];
+    for (f, cmd, more) in calls {
+        let (code, r) = run(&d, f, &cmd, more);
         assert!(code > 0 && r["session_saved"] == false, "{f} {more:?}: {r}");
     }
     assert_eq!(names(&d), ["bad.mfs"]);

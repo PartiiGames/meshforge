@@ -277,6 +277,7 @@ A Windows share (SMB) that would keep the call out of its own file, and any driv
 leave only the check, and two calls that save at the very same moment can still
 overwrite each other: send one call per file at a time there. We have not tested
 network drives.</p>
+<p>On Linux and macOS a saved file keeps its mode (0600 stays 0600), and the copy below gets it too.</p>
 <p><strong>A copy for older versions.</strong> The first change to a file of 0.7.1 or older
 raises its format (below), and those versions cannot open it any more. So that call
 keeps the file as it was, as <code>crate.mfs.v1.bak</code> beside it, and the reply says

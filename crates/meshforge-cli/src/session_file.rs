@@ -194,7 +194,7 @@ fn default_uv_quality() -> &'static str {
 impl SessionFile {
     /// Opens `path` (a missing file is a new, empty session) and replays it.
     pub fn open(path: &str) -> CliResult<(SessionFile, Session)> {
-        Self::open_as(path, None)
+        Self::open_as(path, None, false)
     }
 
     /// The same for a call that is going to save it: it waits for its turn.
@@ -366,7 +366,13 @@ impl SessionFile {
         crate::wall::saving(json, || {
             crate::error::make_parents(&self.path)?;
             let cannot = |e| self.cannot(e);
-            let (tmp, mut f) = new_file(&format!("{}.tmp", self.path), None).map_err(cannot)?;
+            let (tmp, mut f) =
+                new_file(&format!("{}.tmp", self.path), self.like()).map_err(|e| {
+                    match e.kind() {
+                        ErrorKind::NotFound if self.existed() => self.changed(),
+                        _ => cannot(e),
+                    }
+                })?;
             // On the disk before it takes the place of what is there.
             let r = (f.write_all(text.as_bytes()).and_then(|()| f.sync_all()))
                 .map_err(cannot)
@@ -416,6 +422,11 @@ impl SessionFile {
         Ok(backup)
     }
 
+    /// The file whose place the new one takes.
+    fn like(&self) -> Option<&str> {
+        self.opened.is_some().then_some(self.path.as_str())
+    }
+
     fn cannot(&self, e: std::io::Error) -> CliError {
         CliError::io(format!("cannot write session '{}': {e}", self.path))
             .hint("check that the directory is writable")
@@ -433,7 +444,8 @@ impl SessionFile {
             "run it again: it then starts from the file as it is now. Nothing of this call is in \
              the session, and files it wrote (-o, exports) lack what is new there. It happens \
              when two calls make a new file at once, when another program or a call with \
-             --no-session-lock saves the file, and on drives without locks",
+             --no-session-lock saves the file, and where there are no locks (Windows, some \
+             network drives)",
         )
     }
 }
@@ -445,7 +457,7 @@ impl SessionFile {
 /// again.
 ///
 /// The system lets go of a lock when its holder ends, however that happens.
-/// Where there are no locks (some network drives, other systems), the check in
+/// Where there are no locks (Windows, some network drives), the check in
 /// [`SessionFile::replace`] stands alone.
 mod turns {
     use std::time::{Duration, Instant};
@@ -454,10 +466,7 @@ mod turns {
     /// queue of those through.
     pub const TURN: Duration = Duration::from_secs(30);
 
-    #[cfg_attr(
-        not(any(target_os = "linux", target_os = "macos", windows)),
-        allow(dead_code)
-    )]
+    #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
     pub enum Turn {
         Got(Lock),
         /// Nothing to lock: two calls that make a file are told apart when
@@ -562,45 +571,7 @@ mod turns {
         }
     }
 
-    /// An empty file beside the session that only one call can have open. The
-    /// system removes it when it closes it.
-    #[cfg(windows)]
-    mod sys {
-        use super::Turn;
-        use std::fs::File;
-        use std::os::windows::fs::OpenOptionsExt;
-
-        pub struct Lock(#[allow(dead_code)] File);
-
-        const WRITE_AND_DELETE: u32 = 0x4000_0000 | 0x0001_0000;
-        const DELETE_ON_CLOSE: u32 = 0x0400_0000;
-        const ACCESS_DENIED: i32 = 5;
-        const SHARING_VIOLATION: i32 = 32;
-
-        pub fn turn(path: &str) -> Option<Turn> {
-            let mut how = File::options();
-            how.write(true)
-                .create(true)
-                .access_mode(WRITE_AND_DELETE)
-                .share_mode(0)
-                .custom_flags(DELETE_ON_CLOSE);
-            for _ in 0..100 {
-                match how.open(format!("{path}.meshforge-turn")) {
-                    Ok(f) => return Some(Turn::Got(Lock(f))),
-                    Err(e) => match e.raw_os_error() {
-                        Some(SHARING_VIOLATION) => return None,
-                        // It is being removed, or we may not write here.
-                        Some(ACCESS_DENIED) => {}
-                        _ => return Some(Turn::NoLocks),
-                    },
-                }
-                std::thread::sleep(std::time::Duration::from_millis(3));
-            }
-            Some(Turn::NoLocks)
-        }
-    }
-
-    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     mod sys {
         pub enum Lock {}
 
@@ -614,22 +585,14 @@ mod turns {
 /// `PATH.v1.bak`, or `PATH.v1-2.bak` and so on where another file has that
 /// name. A copy that is there already is not made again.
 fn back_up(path: &str, version: u64, now: &mut File, content: (u64, u64)) -> CliResult<String> {
-    // Who may not read the session may not read the copy.
-    let mut write = |mut f: File, mode| {
+    let mut write = |mut f: File| {
         now.rewind()?;
         std::io::copy(now, &mut f)?;
-        #[cfg(unix)]
-        f.set_permissions(mode)?;
-        #[cfg(not(unix))]
-        let _ = mode;
         f.sync_all()
     };
     let same = |name: &str| File::open(name).and_then(stamp).is_ok_and(|s| s == content);
-    let mut made = || {
-        let mode = fs::metadata(path)?.permissions();
-        let (tmp, f) = new_file(&format!("{path}.v{version}.bak.tmp"), Some(0o600))?;
-        let name_it = || {
-            write(f, mode.clone())?;
+    let made = new_file(&format!("{path}.v{version}.bak.tmp"), Some(path)).and_then(|(tmp, f)| {
+        let r = write(f).and_then(|()| {
             for i in 1.. {
                 let more = if i > 1 {
                     format!("-{i}")
@@ -643,8 +606,8 @@ fn back_up(path: &str, version: u64, now: &mut File, content: (u64, u64)) -> Cli
                         return Err(e);
                     }
                     // No hard links here.
-                    let f = create_new(&name, Some(0o600))?;
-                    write(f, mode.clone()).inspect_err(|_| drop(fs::remove_file(&name)))
+                    let f = create_new(&name, Some(path))?;
+                    write(f).inspect_err(|_| drop(fs::remove_file(&name)))
                 });
                 match r {
                     Err(e) if e.kind() != ErrorKind::AlreadyExists => return Err(e),
@@ -653,12 +616,11 @@ fn back_up(path: &str, version: u64, now: &mut File, content: (u64, u64)) -> Cli
                 }
             }
             unreachable!("a name is free")
-        };
-        let r = name_it();
+        });
         let _ = fs::remove_file(&tmp);
         r
-    };
-    made().map_err(|e| {
+    });
+    made.map_err(|e| {
         CliError::io(format!(
             "cannot keep a copy of session '{path}', which this call would raise from format {version}: {e}"
         ))
@@ -668,24 +630,24 @@ fn back_up(path: &str, version: u64, now: &mut File, content: (u64, u64)) -> Cli
 
 /// Makes a file that is not there, whatever the name: a file left behind by
 /// a call that was killed can be a second name of the session itself.
-fn new_file(start: &str, mode: Option<u32>) -> std::io::Result<(String, File)> {
+fn new_file(start: &str, like: Option<&str>) -> std::io::Result<(String, File)> {
     let clock = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
     #[cfg(not(target_os = "wasi"))]
     let id = std::process::id();
     #[cfg(target_os = "wasi")]
     let id = 0; // (it has no processes)
-    new_file_from(start, id, clock.map_or(0, |d| d.subsec_nanos()), mode)
+    new_file_from(start, id, clock.map_or(0, |d| d.subsec_nanos()), like)
 }
 
 fn new_file_from(
     start: &str,
     id: u32,
     count: u32,
-    mode: Option<u32>,
+    like: Option<&str>,
 ) -> std::io::Result<(String, File)> {
     for i in 0..=u32::MAX {
         let name = format!("{start}{id}-{:08x}", count.wrapping_add(i));
-        match create_new(&name, mode) {
+        match create_new(&name, like) {
             Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
             r => return r.map(|f| (name, f)),
         }
@@ -693,16 +655,28 @@ fn new_file_from(
     Err(ErrorKind::AlreadyExists.into())
 }
 
-/// `mode`: of the new file, on Unix; none: as files are made here.
-fn create_new(name: &str, mode: Option<u32>) -> std::io::Result<File> {
+/// `like`: a file whose readers the new one is to have, before anything is in
+/// it (on Unix; elsewhere the folder decides). None: as files are made here.
+fn create_new(name: &str, like: Option<&str>) -> std::io::Result<File> {
     let mut o = File::options();
     o.write(true).create_new(true);
     #[cfg(unix)]
-    if let Some(m) = mode {
-        std::os::unix::fs::OpenOptionsExt::mode(&mut o, m);
+    if let Some(like) = like {
+        use std::os::unix::fs::{fchown, MetadataExt, OpenOptionsExt};
+        let m = fs::metadata(like)?;
+        let f = o.mode(0o600).open(name)?;
+        // Its owner must not lose it when root saves it, nor a group it is
+        // shared with. (What cannot be set stays: then it is ours alone.)
+        let same = f.metadata()?;
+        if (same.uid(), same.gid()) != (m.uid(), m.gid()) {
+            let _ = fchown(&f, Some(m.uid()), Some(m.gid()))
+                .or_else(|_| fchown(&f, None, Some(m.gid())));
+        }
+        let _ = f.set_permissions(m.permissions());
+        return Ok(f);
     }
     #[cfg(not(unix))]
-    let _ = mode;
+    let _ = like;
     o.open(name)
 }
 
@@ -724,6 +698,29 @@ mod tests {
         for i in [0xffff_ffffu32, 0] {
             assert_eq!(fs::read(format!("{start}1-{i:08x}")).unwrap(), b"mine");
         }
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_file_is_private_before_anything_is_in_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!("mf-mode-{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        let like = d.join("a.mfs");
+        let like = like.to_str().unwrap();
+        fs::write(like, "x").unwrap();
+        let mode = |f: &File| f.metadata().unwrap().permissions().mode() & 0o777;
+        for m in [0o600, 0o640, 0o666, 0o444] {
+            fs::set_permissions(like, fs::Permissions::from_mode(m)).unwrap();
+            let (_, mut f) = new_file(&format!("{like}.tmp"), Some(like)).unwrap();
+            assert_eq!(mode(&f), m);
+            f.write_all(b"y").unwrap();
+        }
+        // A file of its own: as any.
+        let any = File::create(d.join("any")).unwrap();
+        let (_, f) = new_file(&format!("{like}.tmp"), None).unwrap();
+        assert_eq!(mode(&f), mode(&any));
         let _ = fs::remove_dir_all(&d);
     }
 
